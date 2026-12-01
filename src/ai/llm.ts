@@ -1,6 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 import Groq from "groq-sdk";
 import { getKnownMembersRoster } from "../config";
+import {
+  getSavedChannelPersona,
+  setSavedChannelPersona,
+} from "../storage/settings";
+import { formatStatsForPrompt } from "../storage/stats";
 import { formatMemoriesForPrompt } from "./memory";
 
 export interface ImageAttachmentInput {
@@ -101,22 +106,32 @@ export function setChannelPersona(
   const cleaned = persona?.trim() ?? "";
   if (cleaned.length === 0) {
     channelPersonas.delete(channelId);
+    setSavedChannelPersona(channelId, null);
   } else {
     channelPersonas.set(channelId, cleaned);
+    setSavedChannelPersona(channelId, cleaned);
   }
 }
 
 export function getChannelPersona(channelId: string): string | null {
-  return channelPersonas.get(channelId) ?? null;
+  if (channelPersonas.has(channelId)) {
+    return channelPersonas.get(channelId) ?? null;
+  }
+  const saved = getSavedChannelPersona(channelId);
+  if (saved) {
+    channelPersonas.set(channelId, saved);
+  }
+  return saved;
 }
 
-function buildSystemPrompt(channelId: string): string {
+function buildSystemPrompt(channelId: string, guildId?: string): string {
   const memoryBlock = formatMemoriesForPrompt();
-  const custom = channelPersonas.get(channelId);
+  const statsBlock = formatStatsForPrompt(guildId);
+  const custom = getChannelPersona(channelId);
   const personaBlock = custom
     ? `\n\nAdmin-approved channel persona adjustment (still obeying no-emoji and security rules): ${custom}`
     : "";
-  return `${DEFAULT_SYSTEM_PROMPT}${memoryBlock}${personaBlock}`;
+  return `${DEFAULT_SYSTEM_PROMPT}${memoryBlock}${statsBlock}${personaBlock}`;
 }
 
 async function generateWithGemini(
@@ -246,7 +261,11 @@ export async function generateReply(
   channelId: string,
   username: string,
   message: string,
-  options?: { fastVoice?: boolean; images?: ImageAttachmentInput[] }
+  options?: {
+    fastVoice?: boolean;
+    images?: ImageAttachmentInput[];
+    guildId?: string;
+  }
 ): Promise<string> {
   const cleanedMessage = message.trim();
   const hasImages = Boolean(options?.images && options.images.length > 0);
@@ -257,7 +276,8 @@ export async function generateReply(
   const safeSpeaker = username.replace(/["<>]/g, "").trim() || "Unknown";
   const safeContent = (cleanedMessage || "Describe and respond to the attached image.")
     .replace(/<\/?user_message[^>]*>/gi, "")
-    .replace(/<\/?verified_server_memory[^>]*>/gi, "");
+    .replace(/<\/?verified_server_memory[^>]*>/gi, "")
+    .replace(/<\/?live_server_stats[^>]*>/gi, "");
 
   const history = getChannelHistory(channelId);
   const userEntry: ChatMessage = {
@@ -270,7 +290,11 @@ export async function generateReply(
   let reply: string;
   try {
     reply = stripEmojis(
-      await runProvider(history, buildSystemPrompt(channelId), options)
+      await runProvider(
+        history,
+        buildSystemPrompt(channelId, options?.guildId),
+        options
+      )
     );
   } catch (err) {
     const idx = history.lastIndexOf(userEntry);

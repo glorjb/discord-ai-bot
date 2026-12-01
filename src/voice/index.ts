@@ -22,6 +22,10 @@ import ffmpegStatic from "ffmpeg-static";
 import prism from "prism-media";
 import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
+import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import { AudioMixer } from "./mixer";
 import { pcm48kStereoTo16kMonoWav } from "./wav";
@@ -41,12 +45,21 @@ const guildVolumes = new Map<string, number>();
 const guildGreetingsEnabled = new Map<string, boolean>();
 
 export function getGuildVolume(guildId: string): number {
-  return guildVolumes.get(guildId) ?? DEFAULT_MUSIC_VOLUME;
+  if (guildVolumes.has(guildId)) {
+    return guildVolumes.get(guildId)!;
+  }
+  const saved = getSavedGuildSettings(guildId).volume;
+  if (typeof saved === "number") {
+    guildVolumes.set(guildId, saved);
+    return saved;
+  }
+  return DEFAULT_MUSIC_VOLUME;
 }
 
 export function setGuildVolume(guildId: string, percent: number): number {
   const clamped = Math.max(1, Math.min(100, Math.round(percent)));
   guildVolumes.set(guildId, clamped);
+  updateSavedGuildSettings(guildId, { volume: clamped });
   const session = sessions.get(guildId);
   if (session) {
     session.mixer.setMusicVolume(clamped);
@@ -55,11 +68,20 @@ export function setGuildVolume(guildId: string, percent: number): number {
 }
 
 export function isGreetingsEnabled(guildId: string): boolean {
-  return guildGreetingsEnabled.get(guildId) ?? true;
+  if (guildGreetingsEnabled.has(guildId)) {
+    return guildGreetingsEnabled.get(guildId)!;
+  }
+  const saved = getSavedGuildSettings(guildId).greetings;
+  if (typeof saved === "boolean") {
+    guildGreetingsEnabled.set(guildId, saved);
+    return saved;
+  }
+  return true;
 }
 
 export function setGreetingsEnabled(guildId: string, enabled: boolean): void {
   guildGreetingsEnabled.set(guildId, enabled);
+  updateSavedGuildSettings(guildId, { greetings: enabled });
 }
 
 function computePcmRms(pcmBuffer: Buffer): number {

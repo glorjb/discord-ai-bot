@@ -13,6 +13,7 @@ import {
 } from "discord.js";
 import ytSearch from "yt-search";
 import { exec as ytdlpExec } from "yt-dlp-exec";
+import { recordSongPlayed } from "../storage/stats";
 import {
   ensureVoiceConnection,
   getGuildVolume,
@@ -25,6 +26,11 @@ import {
   stopMusicPlayback,
   stopPlayback,
 } from "../voice";
+import {
+  fetchSongLyrics,
+  parseSpotifyUrl,
+  resolveSpotifyQueries,
+} from "./spotify";
 
 export type LoopMode = "off" | "track" | "queue";
 
@@ -98,6 +104,51 @@ export const volumeCommand = new SlashCommandBuilder()
       .setRequired(false)
   );
 
+export const shuffleCommand = new SlashCommandBuilder()
+  .setName("shuffle")
+  .setDescription("Shuffle the upcoming tracks in the music queue");
+
+export const removeCommand = new SlashCommandBuilder()
+  .setName("remove")
+  .setDescription("Remove a track from the upcoming queue by its position")
+  .addIntegerOption((opt) =>
+    opt
+      .setName("position")
+      .setDescription("Position number from /queue (1, 2, 3...)")
+      .setMinValue(1)
+      .setRequired(true)
+  );
+
+export const lyricsCommand = new SlashCommandBuilder()
+  .setName("lyrics")
+  .setDescription("Show lyrics for the currently playing song or a search query")
+  .addStringOption((opt) =>
+    opt
+      .setName("query")
+      .setDescription("Optional song name (defaults to currently playing track)")
+      .setRequired(false)
+  );
+
+const RADIO_STATIONS = [
+  { name: "Lo-Fi Hip Hop Radio", value: "lofi", query: "lofi hip hop radio beats to relax study to" },
+  { name: "Synthwave / Chill Radio", value: "synthwave", query: "synthwave radio beats to chill game to" },
+  { name: "Jazz & Coffee Radio", value: "jazz", query: "relaxing jazz coffee shop radio live" },
+  { name: "Turkish Rock & Indie Mix", value: "turkish", query: "turkce rock en iyi sarkilar mix" },
+] as const;
+
+export const radioCommand = new SlashCommandBuilder()
+  .setName("radio")
+  .setDescription("Start a 24/7 radio or continuous music mix in your VC")
+  .addStringOption((opt) =>
+    opt
+      .setName("station")
+      .setDescription("Choose a radio station")
+      .setRequired(true)
+      .addChoices(
+        ...RADIO_STATIONS.map((s) => ({ name: s.name, value: s.value }))
+      )
+  );
+
 export const musicSlashCommands = [
   playCommand,
   skipCommand,
@@ -105,6 +156,10 @@ export const musicSlashCommands = [
   pauseCommand,
   resumeCommand,
   volumeCommand,
+  shuffleCommand,
+  removeCommand,
+  lyricsCommand,
+  radioCommand,
 ];
 
 export function onMusicStateChange(listener: (guildId: string) => void): void {
@@ -657,6 +712,76 @@ export function registerMusicHandlers(client: Client): void {
       await interaction.deferReply();
 
       try {
+        // 0. Spotify track / playlist / album URL
+        if (parseSpotifyUrl(query)) {
+          const sp = await resolveSpotifyQueries(query, 25);
+          if (!sp || sp.queries.length === 0) {
+            await interaction.editReply(
+              "Could not read that Spotify link (make sure it is public)."
+            );
+            return;
+          }
+
+          await ensureVoiceConnection(client, voiceChannel);
+          const resolvedTracks: Track[] = [];
+          for (const q of sp.queries) {
+            const hits = await searchTopTracks(q, requester, 1);
+            if (hits[0]) resolvedTracks.push(hits[0]);
+          }
+
+          if (resolvedTracks.length === 0) {
+            await interaction.editReply(
+              "Could not find matching audio on YouTube for that Spotify link."
+            );
+            return;
+          }
+
+          const state = getMusicState(interaction.guild.id);
+          const shouldStartNow = !state.current;
+          state.queue.push(...resolvedTracks);
+          recordSongPlayed(
+            interaction.guild.id,
+            interaction.user.id,
+            resolvedTracks.length
+          );
+          notifyMusicChange(interaction.guild.id);
+
+          if (shouldStartNow) {
+            await playNext(interaction.guild.id);
+          }
+
+          if (resolvedTracks.length === 1) {
+            await interaction.editReply({
+              embeds: [
+                buildTrackEmbed(
+                  resolvedTracks[0],
+                  shouldStartNow,
+                  state.queue.length
+                ),
+              ],
+              components: [buildMusicControlRow(interaction.guild.id)],
+            });
+          } else {
+            const embed = new EmbedBuilder()
+              .setColor(0x1db954)
+              .setTitle("Spotify Playlist Queued")
+              .setDescription(`**${sp.title}**`)
+              .addFields(
+                {
+                  name: "Tracks Added",
+                  value: `${resolvedTracks.length}`,
+                  inline: true,
+                },
+                { name: "Requested by", value: requester, inline: true }
+              );
+            await interaction.editReply({
+              embeds: [embed],
+              components: [buildMusicControlRow(interaction.guild.id)],
+            });
+          }
+          return;
+        }
+
         if (YOUTUBE_URL_REGEX.test(query)) {
           const listId = extractYouTubePlaylistId(query);
           if (listId) {
@@ -672,6 +797,11 @@ export function registerMusicHandlers(client: Client): void {
             const state = getMusicState(interaction.guild.id);
             const shouldStartNow = !state.current;
             state.queue.push(...playlist.tracks);
+            recordSongPlayed(
+              interaction.guild.id,
+              interaction.user.id,
+              playlist.tracks.length
+            );
             notifyMusicChange(interaction.guild.id);
 
             if (shouldStartNow) {
@@ -708,6 +838,7 @@ export function registerMusicHandlers(client: Client): void {
           const state = getMusicState(interaction.guild.id);
           const shouldStartNow = !state.current;
           state.queue.push(directTrack);
+          recordSongPlayed(interaction.guild.id, interaction.user.id, 1);
           notifyMusicChange(interaction.guild.id);
 
           if (shouldStartNow) {
@@ -793,6 +924,7 @@ export function registerMusicHandlers(client: Client): void {
           const state = getMusicState(interaction.guild.id);
           const shouldStartNow = !state.current;
           state.queue.push(chosen);
+          recordSongPlayed(interaction.guild.id, interaction.user.id, 1);
           notifyMusicChange(interaction.guild.id);
 
           if (shouldStartNow) {
@@ -920,6 +1052,143 @@ export function registerMusicHandlers(client: Client): void {
       }
       const updated = setGuildVolume(interaction.guildId, percent);
       await interaction.reply(`Music volume set to **${updated}%**.`);
+      return;
+    }
+
+    if (interaction.commandName === "shuffle") {
+      if (!interaction.guildId) return;
+      const state = musicStates.get(interaction.guildId);
+      if (!state || state.queue.length < 2) {
+        await interaction.reply({
+          content: "Need at least 2 upcoming tracks in the queue to shuffle.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      for (let i = state.queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [state.queue[i], state.queue[j]] = [state.queue[j], state.queue[i]];
+      }
+      notifyMusicChange(interaction.guildId);
+      await interaction.reply(
+        `Shuffled **${state.queue.length}** upcoming tracks in the queue.`
+      );
+      return;
+    }
+
+    if (interaction.commandName === "remove") {
+      if (!interaction.guildId) return;
+      const pos = interaction.options.getInteger("position", true);
+      const removed = removeQueuedTrack(interaction.guildId, pos - 1);
+      if (!removed) {
+        await interaction.reply({
+          content: `No track at queue position **#${pos}**.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.reply(
+        `Removed **#${pos} ${removed.title}** from the queue.`
+      );
+      return;
+    }
+
+    if (interaction.commandName === "lyrics") {
+      const explicitQuery = interaction.options.getString("query")?.trim();
+      const currentTitle = interaction.guildId
+        ? getNowPlaying(interaction.guildId)?.title
+        : undefined;
+      const query = explicitQuery || currentTitle;
+
+      if (!query) {
+        await interaction.reply({
+          content:
+            "Nothing is playing right now — provide a song name like `/lyrics query:Bohemian Rhapsody`.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      await interaction.deferReply();
+      const result = await fetchSongLyrics(query);
+      if (!result) {
+        await interaction.editReply(
+          `Could not find lyrics for **"${query}"**.`
+        );
+        return;
+      }
+
+      const embed = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`${result.title} — ${result.artist}`)
+        .setDescription(result.lyrics.slice(0, 4096));
+
+      await interaction.editReply({ embeds: [embed] });
+      return;
+    }
+
+    if (interaction.commandName === "radio") {
+      if (!interaction.guild || !(interaction.member instanceof GuildMember)) {
+        await interaction.reply({
+          content: "This command can only be used in a server.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const voiceChannel = interaction.member.voice.channel;
+      if (!voiceChannel) {
+        await interaction.reply({
+          content: "Join a voice channel first, then run `/radio`.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const stationKey = interaction.options.getString("station", true);
+      const station = RADIO_STATIONS.find((s) => s.value === stationKey);
+      if (!station) return;
+
+      await interaction.deferReply();
+      try {
+        await ensureVoiceConnection(client, voiceChannel);
+        const hits = await searchTopTracks(
+          station.query,
+          interaction.member.displayName,
+          1
+        );
+        const streamTrack = hits[0];
+        if (!streamTrack) {
+          await interaction.editReply("Could not find a live stream for that station.");
+          return;
+        }
+
+        stopMusicPlayback(interaction.guild.id);
+        clearMusicQueue(interaction.guild.id);
+        const state = getMusicState(interaction.guild.id);
+        state.loop = "track";
+        state.queue.push(streamTrack);
+        recordSongPlayed(interaction.guild.id, interaction.user.id, 1);
+        await playNext(interaction.guild.id);
+
+        const embed = new EmbedBuilder()
+          .setColor(0x57f287)
+          .setTitle(`24/7 Radio: ${station.name}`)
+          .setDescription(`[${streamTrack.title}](${streamTrack.url})`)
+          .setFooter({ text: "Continuous radio mode active (Loop: Track)" });
+        if (streamTrack.thumbnail) {
+          embed.setThumbnail(streamTrack.thumbnail);
+        }
+
+        await interaction.editReply({
+          embeds: [embed],
+          components: [buildMusicControlRow(interaction.guild.id)],
+        });
+      } catch (err) {
+        console.error("[Music] /radio error:", err);
+        await interaction.editReply("Failed to start radio station.");
+      }
     }
   });
 }

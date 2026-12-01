@@ -1,5 +1,9 @@
 import Groq from "groq-sdk";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
 
 const DEFAULT_VOICE_MODE = "auto";
 
@@ -29,14 +33,22 @@ function getGroqClient(): Groq | null {
 }
 
 export function getGuildVoice(guildId?: string): string {
-  if (guildId && guildVoices.has(guildId)) {
-    return guildVoices.get(guildId)!;
+  if (guildId) {
+    if (guildVoices.has(guildId)) {
+      return guildVoices.get(guildId)!;
+    }
+    const saved = getSavedGuildSettings(guildId).ttsVoice;
+    if (saved) {
+      guildVoices.set(guildId, saved);
+      return saved;
+    }
   }
   return process.env.TTS_VOICE?.trim() || DEFAULT_VOICE_MODE;
 }
 
 export function setGuildVoice(guildId: string, voice: string): void {
   guildVoices.set(guildId, voice);
+  updateSavedGuildSettings(guildId, { ttsVoice: voice });
 }
 
 type DetectedLang = "tr" | "es" | "it" | "en";

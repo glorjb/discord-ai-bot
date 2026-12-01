@@ -8,6 +8,11 @@ import {
   skipTrackNow,
 } from "../music";
 import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
+import { recordSongPlayed } from "../storage/stats";
+import {
   getGuildVolume,
   leaveVoiceChannel,
   setGuildVolume,
@@ -114,12 +119,20 @@ export function getWakeWord(guildId: string): string | null {
   if (guildWakeWords.has(guildId)) {
     return guildWakeWords.get(guildId) ?? null;
   }
+  const saved = getSavedGuildSettings(guildId);
+  if ("wakeWord" in saved) {
+    const val = saved.wakeWord ?? null;
+    guildWakeWords.set(guildId, val);
+    return val;
+  }
   return getDefaultWakeWord();
 }
 
 export function setWakeWord(guildId: string, word: string | null): void {
   const cleaned = word?.trim() ?? "";
-  guildWakeWords.set(guildId, cleaned.length > 0 ? cleaned : null);
+  const val = cleaned.length > 0 ? cleaned : null;
+  guildWakeWords.set(guildId, val);
+  updateSavedGuildSettings(guildId, { wakeWord: val });
 }
 
 function escapeRegExp(str: string): string {
@@ -281,6 +294,7 @@ async function tryHandleVoiceMusicCommand(
       utterance.username
     );
     if (result) {
+      recordSongPlayed(utterance.guildId, utterance.userId, 1);
       return isTurkish
         ? result.startedNow
           ? `Elbette, ${result.track.title} çalıyorum.`
@@ -356,6 +370,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
       musicReply ??
       (await generateReply(utterance.channelId, utterance.username, prompt, {
         fastVoice: true,
+        guildId: utterance.guildId,
       }));
     const llmMs = Math.round(performance.now() - llmStart);
 
