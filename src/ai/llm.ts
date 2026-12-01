@@ -134,10 +134,26 @@ async function runProvider(
 ): Promise<string> {
   const provider = (process.env.LLM_PROVIDER ?? "gemini").toLowerCase();
   if (provider === "groq") {
-    return await generateWithGroq(messages, systemInstruction);
+    try {
+      return await generateWithGroq(messages, systemInstruction);
+    } catch (err) {
+      if (process.env.GEMINI_API_KEY) {
+        console.warn("[AI] Groq LLM failed, falling back to Gemini:", (err as Error).message);
+        return await generateWithGemini(messages, systemInstruction);
+      }
+      throw err;
+    }
   }
   if (provider === "gemini") {
-    return await generateWithGemini(messages, systemInstruction);
+    try {
+      return await generateWithGemini(messages, systemInstruction);
+    } catch (err) {
+      if (process.env.GROQ_API_KEY) {
+        console.warn("[AI] Gemini LLM failed, falling back to Groq:", (err as Error).message);
+        return await generateWithGroq(messages, systemInstruction);
+      }
+      throw err;
+    }
   }
   throw new Error(
     `Unsupported LLM_PROVIDER "${provider}". Expected "gemini" or "groq".`

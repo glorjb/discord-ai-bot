@@ -5,12 +5,12 @@ const DEFAULT_VOICE = "en-US-AndrewNeural";
 export const AVAILABLE_TTS_VOICES = [
   { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
   { name: "Aria (US Female)", value: "en-US-AriaNeural" },
-  { name: "Guy (US Male)", value: "en-US-GuyNeural" },
   { name: "Sonia (UK Female)", value: "en-GB-SoniaNeural" },
   { name: "Ryan (UK Male)", value: "en-GB-RyanNeural" },
-  { name: "Natasha (AU Female)", value: "en-AU-NatashaNeural" },
-  { name: "Nanami (JP Female)", value: "ja-JP-NanamiNeural" },
   { name: "Ahmet (TR Male)", value: "tr-TR-AhmetNeural" },
+  { name: "Emel (TR Female)", value: "tr-TR-EmelNeural" },
+  { name: "Alvaro (ES Male)", value: "es-ES-AlvaroNeural" },
+  { name: "Diego (IT Male)", value: "it-IT-DiegoNeural" },
 ] as const;
 
 const guildVoices = new Map<string, string>();

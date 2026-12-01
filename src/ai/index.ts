@@ -140,7 +140,14 @@ export const handleVoiceUtterance: SpeechHandler = async (
     return audioBuffer.length > 0 ? audioBuffer : null;
   } catch (err) {
     const totalMs = Math.round(performance.now() - totalStart);
-    console.error(`[AI] Voice pipeline failed after ${totalMs}ms:`, err);
+    const status = (err as { status?: number })?.status;
+    if (status === 429) {
+      console.warn(
+        `[AI] Groq STT rate limit hit (20 RPM free tier) — skipping utterance (${totalMs}ms)`
+      );
+    } else {
+      console.error(`[AI] Voice pipeline failed after ${totalMs}ms:`, err);
+    }
     return null;
   }
 };

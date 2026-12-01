@@ -15,17 +15,72 @@ function getGroqClient(): Groq {
 
 const NOISE_ONLY_PATTERN = /^[\s.,!?;:'"()[\]{}\-–—…~`*]+$/;
 const NON_SPEECH_TAG_PATTERN = /^(\s*(\[[^\]]*\]|\([^)]*\))\s*)+$/;
+const ALLOWED_STT_LANGUAGES = new Set([
+  "english",
+  "en",
+  "turkish",
+  "tr",
+  "spanish",
+  "es",
+  "italian",
+  "it",
+]);
+// Reject CJK, Cyrillic, Arabic, etc. hallucinations when limited to EN/TR/ES/IT
+const NON_LATIN_SCRIPT_PATTERN =
+  /[\u0400-\u04FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+// Common standalone Whisper hallucinations emitted on silence/background noise
+const HALLUCINATION_PHRASES = new Set([
+  "thank you",
+  "thank you.",
+  "thanks",
+  "thanks.",
+  "thanks for watching",
+  "thanks for watching.",
+  "thank you for watching",
+  "thank you for watching.",
+  "amen",
+  "amen.",
+  "gracias",
+  "gracias.",
+  "you",
+  "you.",
+  "too",
+  "too.",
+  "bye",
+  "bye.",
+  "bye-bye",
+  "bye-bye.",
+  "拜拜",
+  "subtitles by",
+  "izlediğiniz için teşekkürler",
+  "izlediginiz icin tesekkurler",
+]);
 
 function cleanTranscript(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   if (NOISE_ONLY_PATTERN.test(trimmed)) return "";
   if (NON_SPEECH_TAG_PATTERN.test(trimmed)) return "";
+  if (NON_LATIN_SCRIPT_PATTERN.test(trimmed)) return "";
+
+  const normalized = trimmed.toLowerCase().replace(/\s+/g, " ");
+  if (HALLUCINATION_PHRASES.has(normalized)) return "";
 
   const alnumCount = (trimmed.match(/[\p{L}\p{N}]/gu) ?? []).length;
   if (alnumCount < 2) return "";
 
   return trimmed;
+}
+
+interface VerboseSegment {
+  no_speech_prob?: number;
+}
+
+interface VerboseTranscription {
+  text?: string;
+  language?: string;
+  segments?: VerboseSegment[];
 }
 
 export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
@@ -36,11 +91,37 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
   const groq = getGroqClient();
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
-  const response = await groq.audio.transcriptions.create({
+  const language = process.env.STT_LANGUAGE?.trim() || undefined;
+  const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
+
+  const response = (await groq.audio.transcriptions.create({
     file,
     model: "whisper-large-v3-turbo",
-    response_format: "json",
-  });
+    response_format: "verbose_json",
+    temperature: 0,
+    ...(language ? { language } : {}),
+    prompt: wakeHint,
+  })) as unknown as VerboseTranscription;
+
+  // Drop languages outside English, Turkish, Spanish, and Italian
+  if (response.language) {
+    const detected = response.language.toLowerCase().trim();
+    if (!ALLOWED_STT_LANGUAGES.has(detected)) {
+      return "";
+    }
+  }
+
+  // Drop segments where Whisper itself says it's likely non-speech/silence
+  if (response.segments && response.segments.length > 0) {
+    const avgNoSpeech =
+      response.segments.reduce(
+        (sum, seg) => sum + (seg.no_speech_prob ?? 0),
+        0
+      ) / response.segments.length;
+    if (avgNoSpeech > 0.7) {
+      return "";
+    }
+  }
 
   return cleanTranscript(response.text ?? "");
 }

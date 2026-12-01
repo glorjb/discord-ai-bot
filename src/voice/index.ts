@@ -28,8 +28,36 @@ const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
-const MIN_UTTERANCE_MS = 300;
-const SILENCE_DURATION_MS = 900;
+const MIN_UTTERANCE_MS = 650;
+const SILENCE_DURATION_MS = 1100;
+const MIN_SPEECH_RMS = 450;
+const DEFAULT_MUSIC_VOLUME = 35;
+
+const guildVolumes = new Map<string, number>();
+
+export function getGuildVolume(guildId: string): number {
+  return guildVolumes.get(guildId) ?? DEFAULT_MUSIC_VOLUME;
+}
+
+export function setGuildVolume(guildId: string, percent: number): number {
+  const clamped = Math.max(1, Math.min(100, Math.round(percent)));
+  guildVolumes.set(guildId, clamped);
+  return clamped;
+}
+
+function computePcmRms(pcmBuffer: Buffer): number {
+  const sampleCount = Math.floor(pcmBuffer.length / 2);
+  if (sampleCount === 0) return 0;
+  let sumSquares = 0;
+  // Step by 4 samples (8 bytes) for fast RMS estimation
+  let sampled = 0;
+  for (let i = 0; i + 1 < pcmBuffer.length; i += 8) {
+    const sample = pcmBuffer.readInt16LE(i);
+    sumSquares += sample * sample;
+    sampled += 1;
+  }
+  return sampled > 0 ? Math.sqrt(sumSquares / sampled) : 0;
+}
 
 interface GuildVoiceSession {
   guildId: string;
@@ -240,6 +268,8 @@ export function playAudioUrl(
   const token = ++session.playbackToken;
   session.isSpeaking = true;
 
+  const volumeScale = (getGuildVolume(guildId) / 100).toFixed(2);
+
   const ffmpeg = spawn(
     ffmpegStatic as string,
     [
@@ -255,6 +285,8 @@ export function playAudioUrl(
       "-i",
       streamUrl,
       "-vn",
+      "-filter:a",
+      `volume=${volumeScale}`,
       "-f",
       "s16le",
       "-ar",
@@ -391,7 +423,12 @@ function attachReceiver(
     });
 
     decoder.on("error", (err) => {
-      console.error(`[Voice] Opus decode error for user ${userId}:`, err);
+      if (err.message?.includes("corrupted")) {
+        // Common single-packet artifact during DAVE key transitions
+        console.warn(`[Voice] Dropped corrupted Opus packet for user ${userId}`);
+      } else {
+        console.error(`[Voice] Opus decode error for user ${userId}:`, err);
+      }
       cleanupCapture();
     });
 
@@ -403,6 +440,12 @@ function attachReceiver(
       const pcmBuffer = Buffer.concat(pcmChunks);
       const durationMs = Math.round(pcmBuffer.length / BYTES_PER_MS);
       if (durationMs < MIN_UTTERANCE_MS) {
+        return;
+      }
+
+      // Skip silence / quiet mic clicks before calling Whisper (saves RPM & prevents hallucinations)
+      const rms = computePcmRms(pcmBuffer);
+      if (rms < MIN_SPEECH_RMS) {
         return;
       }
 

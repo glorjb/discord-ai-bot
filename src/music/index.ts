@@ -10,11 +10,13 @@ import ytSearch from "yt-search";
 import { exec as ytdlpExec } from "yt-dlp-exec";
 import {
   ensureVoiceConnection,
+  getGuildVolume,
   getVoiceSessionInfo,
   onVoiceSessionCleanup,
   pausePlayback,
   playAudioUrl,
   resumePlayback,
+  setGuildVolume,
   stopPlayback,
 } from "../voice";
 
@@ -67,12 +69,25 @@ export const resumeCommand = new SlashCommandBuilder()
   .setName("resume")
   .setDescription("Resume paused music");
 
+export const volumeCommand = new SlashCommandBuilder()
+  .setName("volume")
+  .setDescription("Set or check the music volume (1-100%, applies to next track)")
+  .addIntegerOption((opt) =>
+    opt
+      .setName("percent")
+      .setDescription("Volume percentage (1-100, default 35)")
+      .setMinValue(1)
+      .setMaxValue(100)
+      .setRequired(false)
+  );
+
 export const musicSlashCommands = [
   playCommand,
   skipCommand,
   queueCommand,
   pauseCommand,
   resumeCommand,
+  volumeCommand,
 ];
 
 function getMusicState(guildId: string): GuildMusicState {
@@ -463,6 +478,23 @@ export function registerMusicHandlers(client: Client): void {
         content: resumed ? "Resumed playback." : "Playback is not paused.",
         flags: MessageFlags.Ephemeral,
       });
+      return;
+    }
+
+    if (interaction.commandName === "volume") {
+      if (!interaction.guildId) return;
+      const percent = interaction.options.getInteger("percent");
+      if (percent === null) {
+        await interaction.reply({
+          content: `Current music volume is **${getGuildVolume(interaction.guildId)}%**.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const updated = setGuildVolume(interaction.guildId, percent);
+      await interaction.reply(
+        `Music volume set to **${updated}%** (applies to the next track).`
+      );
     }
   });
 }
