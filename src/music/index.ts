@@ -10,6 +10,7 @@ import ytSearch from "yt-search";
 import { exec as ytdlpExec } from "yt-dlp-exec";
 import {
   ensureVoiceConnection,
+  getVoiceSessionInfo,
   onVoiceSessionCleanup,
   pausePlayback,
   playAudioUrl,
@@ -30,6 +31,7 @@ interface GuildMusicState {
   current: Track | null;
   queue: Track[];
   paused: boolean;
+  skipVotes: Set<string>;
 }
 
 const musicStates = new Map<string, GuildMusicState>();
@@ -51,7 +53,7 @@ export const playCommand = new SlashCommandBuilder()
 
 export const skipCommand = new SlashCommandBuilder()
   .setName("skip")
-  .setDescription("Skip the currently playing track");
+  .setDescription("Vote to skip the current track (requires majority of undeafened VC members)");
 
 export const queueCommand = new SlashCommandBuilder()
   .setName("queue")
@@ -76,7 +78,7 @@ export const musicSlashCommands = [
 function getMusicState(guildId: string): GuildMusicState {
   let state = musicStates.get(guildId);
   if (!state) {
-    state = { current: null, queue: [], paused: false };
+    state = { current: null, queue: [], paused: false, skipVotes: new Set() };
     musicStates.set(guildId, state);
   }
   return state;
@@ -88,6 +90,7 @@ export function clearMusicQueue(guildId: string): void {
   state.current = null;
   state.queue = [];
   state.paused = false;
+  state.skipVotes.clear();
 }
 
 export function getNowPlaying(guildId: string): Track | null {
@@ -192,6 +195,7 @@ async function playNext(guildId: string): Promise<void> {
   const next = state.queue.shift() ?? null;
   state.current = next;
   state.paused = false;
+  state.skipVotes.clear();
 
   if (!next) {
     return;
@@ -293,7 +297,7 @@ export function registerMusicHandlers(client: Client): void {
     }
 
     if (interaction.commandName === "skip") {
-      if (!interaction.guildId) {
+      if (!interaction.guild || !(interaction.member instanceof GuildMember)) {
         await interaction.reply({
           content: "This command can only be used in a server.",
           flags: MessageFlags.Ephemeral,
@@ -301,7 +305,7 @@ export function registerMusicHandlers(client: Client): void {
         return;
       }
 
-      const state = musicStates.get(interaction.guildId);
+      const state = musicStates.get(interaction.guild.id);
       if (!state?.current) {
         await interaction.reply({
           content: "Nothing is currently playing.",
@@ -310,10 +314,81 @@ export function registerMusicHandlers(client: Client): void {
         return;
       }
 
-      const skippedTitle = state.current.title;
-      stopPlayback(interaction.guildId);
-      await playNext(interaction.guildId);
-      await interaction.reply(`Skipped **${skippedTitle}**.`);
+      const voiceInfo = getVoiceSessionInfo(interaction.guild.id);
+      if (!voiceInfo.connected || !voiceInfo.channelId) {
+        await interaction.reply({
+          content: "I'm not currently in a voice channel.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const botVoiceChannel = interaction.guild.channels.cache.get(
+        voiceInfo.channelId
+      );
+      if (!botVoiceChannel || !botVoiceChannel.isVoiceBased()) {
+        await interaction.reply({
+          content: "Could not find my current voice channel.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      if (interaction.member.voice.channelId !== botVoiceChannel.id) {
+        await interaction.reply({
+          content:
+            "You need to be in the same voice channel as the bot to vote to skip.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      if (interaction.member.voice.deaf) {
+        await interaction.reply({
+          content: "You can't vote to skip while deafened.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const eligibleIds = new Set(
+        botVoiceChannel.members
+          .filter((m) => !m.user.bot && !m.voice.deaf)
+          .map((m) => m.id)
+      );
+
+      // Remove votes from members who left or became deafened
+      for (const voterId of [...state.skipVotes]) {
+        if (!eligibleIds.has(voterId)) {
+          state.skipVotes.delete(voterId);
+        }
+      }
+
+      const required = Math.floor(eligibleIds.size / 2) + 1;
+
+      if (state.skipVotes.has(interaction.user.id)) {
+        await interaction.reply({
+          content: `You already voted to skip (**${state.skipVotes.size}/${required}** votes needed).`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      state.skipVotes.add(interaction.user.id);
+      const votes = state.skipVotes.size;
+
+      if (votes >= required) {
+        const skippedTitle = state.current.title;
+        stopPlayback(interaction.guild.id);
+        await playNext(interaction.guild.id);
+        await interaction.reply(
+          `Skip vote passed (**${votes}/${required}**) — skipped **${skippedTitle}**.`
+        );
+      } else {
+        await interaction.reply(
+          `**${interaction.member.displayName}** voted to skip **${state.current.title}** (**${votes}/${required}** votes needed).`
+        );
+      }
       return;
     }
 
