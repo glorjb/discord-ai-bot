@@ -148,15 +148,18 @@ function buildWakeWordPattern(wakeWord: string): string {
     .split(/\s+/)
     .map((token) => {
       const lower = token.toLowerCase();
-      if (lower === "ok" || lower === "okay" || lower === "hey") {
-        return "(?:o\\.?k\\.?|okay|hey)";
+      if (lower === "ok" || lower === "okay" || lower === "okey" || lower === "hey") {
+        return "(?:o\\.?k\\.?|okay|okey|oké|hey|ey)";
       }
       return escapeRegExp(token);
     })
     .join("[\\s,.:;!?-]+");
 }
 
-function matchWakeWord(transcript: string, wakeWord: string): string | null {
+function matchWakeWord(
+  transcript: string,
+  wakeWord: string
+): { matched: true; remainder: string } | null {
   const core = buildWakeWordPattern(wakeWord);
   const pattern = new RegExp(`\\b${core}\\b`, "i");
   if (!pattern.test(transcript)) {
@@ -168,7 +171,7 @@ function matchWakeWord(transcript: string, wakeWord: string): string | null {
     "i"
   );
   const stripped = transcript.replace(leadingPattern, "").trim();
-  return stripped.length > 0 ? stripped : transcript;
+  return { matched: true, remainder: stripped };
 }
 
 /**
@@ -286,9 +289,13 @@ async function tryHandleVoiceMusicCommand(
   }
 
   // Play: "play <song>" or "<song> çal" / "<song> aç"
-  const playEnMatch = cleaned.match(/^play\s+(.+)$/i);
-  const playTrMatch = cleaned.match(/^(.+?)\s+(?:çal|cal|aç|ac)(?:ar\s*mısın|sana)?[.!?\s]*$/i);
-  const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])?.trim();
+  const playEnMatch = cleaned.match(/^play\s+(?:me\s+)?(?:a\s+)?(.+)$/i);
+  const playTrMatch = cleaned.match(
+    /^(?:bana\s+)?(?:bir\s+)?(.+?)\s+(?:şarkısı|sarkisi|şarkısını|sarkisini|müziği|muzigi)?\s*(?:çal|cal|aç|ac)(?:ar\s*mısın|ar\s*misin|sana)?[.!?\s]*$/i
+  );
+  const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])
+    ?.replace(/\b(?:şarkısı|sarkisi|şarkısını|sarkisini|song|track)\b/gi, "")
+    .trim();
 
   if (songQuery && songQuery.length >= 2) {
     const result = await playTrackByQuery(
@@ -337,16 +344,21 @@ export const handleVoiceUtterance: SpeechHandler = async (
 
     const activeWakeWord = getWakeWord(utterance.guildId);
     let prompt = transcript;
+    let wakeWordOnly = false;
     if (activeWakeWord) {
-      const matched = matchWakeWord(transcript, activeWakeWord);
+      const wakeMatch = matchWakeWord(transcript, activeWakeWord);
       const inWindow = hasActiveConversation(
         utterance.guildId,
         utterance.userId
       );
 
-      if (matched) {
-        prompt = matched;
+      if (wakeMatch) {
         refreshConversation(utterance.guildId, utterance.userId);
+        if (wakeMatch.remainder.length === 0) {
+          wakeWordOnly = true;
+        } else {
+          prompt = wakeMatch.remainder;
+        }
       } else if (inWindow) {
         prompt = transcript;
         if (END_CONVERSATION_PATTERN.test(transcript)) {
@@ -363,18 +375,24 @@ export const handleVoiceUtterance: SpeechHandler = async (
     }
 
     const llmStart = performance.now();
-    const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
-    const modReply = guild
-      ? await tryHandleNaturalModCommand(guild, utterance.userId, prompt)
-      : null;
-    const musicReply =
-      modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt));
-    const reply =
-      musicReply ??
-      (await generateReply(utterance.channelId, utterance.username, prompt, {
-        fastVoice: true,
-        guildId: utterance.guildId,
-      }));
+    let reply: string;
+    if (wakeWordOnly) {
+      const shortName = utterance.username.split(" (")[0].trim();
+      reply = `Yes, ${shortName}?`;
+    } else {
+      const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
+      const modReply = guild
+        ? await tryHandleNaturalModCommand(guild, utterance.userId, prompt)
+        : null;
+      const musicReply =
+        modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt));
+      reply =
+        musicReply ??
+        (await generateReply(utterance.channelId, utterance.username, prompt, {
+          fastVoice: true,
+          guildId: utterance.guildId,
+        }));
+    }
     const llmMs = Math.round(performance.now() - llmStart);
 
     if (!reply) {

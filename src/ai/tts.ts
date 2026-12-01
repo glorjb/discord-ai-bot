@@ -8,12 +8,12 @@ import {
 const DEFAULT_VOICE_MODE = "auto";
 
 export const AVAILABLE_TTS_VOICES = [
-  { name: "Auto (Match Reply Language)", value: "auto" },
+  { name: "Auto (Multilingual J.A.R.V.I.S. - EN/TR/ES/IT)", value: "auto" },
+  { name: "Brian Multilingual (Crisp Male)", value: "en-US-BrianMultilingualNeural" },
+  { name: "Andrew Multilingual (Warm Male)", value: "en-US-AndrewMultilingualNeural" },
+  { name: "William Multilingual (AU/UK Male)", value: "en-AU-WilliamMultilingualNeural" },
   { name: "Orpheus Daniel (Ultra-Realistic EN)", value: "orpheus:daniel" },
-  { name: "Orpheus Troy (Ultra-Realistic EN)", value: "orpheus:troy" },
-  { name: "Ryan (UK Male - J.A.R.V.I.S.)", value: "en-GB-RyanNeural" },
-  { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
-  { name: "Aria (US Female)", value: "en-US-AriaNeural" },
+  { name: "Ryan (UK Male)", value: "en-GB-RyanNeural" },
   { name: "Ahmet (TR Male)", value: "tr-TR-AhmetNeural" },
   { name: "Emel (TR Female)", value: "tr-TR-EmelNeural" },
   { name: "Alvaro (ES Male)", value: "es-ES-AlvaroNeural" },
@@ -164,22 +164,15 @@ export async function synthesizeSpeech(
     return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural");
   }
 
-  // Auto mode: match language; try ultra-realistic Orpheus for English first!
+  // Auto mode: use Microsoft's Multilingual Neural voice so mixed Turkish/English
+  // sentences (e.g. Turkish + English song names) keep native pronunciation in both languages!
   if (configured.toLowerCase() === "auto") {
     const lang = detectLanguage(cleaned);
-    if (lang === "tr") {
-      return await synthesizeWithEdge(cleaned, "tr-TR-AhmetNeural");
+    if (lang === "en") {
+      const orpheusBuf = await synthesizeWithOrpheus(cleaned, "daniel");
+      if (orpheusBuf) return orpheusBuf;
     }
-    if (lang === "es") {
-      return await synthesizeWithEdge(cleaned, "es-ES-AlvaroNeural");
-    }
-    if (lang === "it") {
-      return await synthesizeWithEdge(cleaned, "it-IT-DiegoNeural");
-    }
-
-    const orpheusBuf = await synthesizeWithOrpheus(cleaned, "daniel");
-    if (orpheusBuf) return orpheusBuf;
-    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural");
+    return await synthesizeWithEdge(cleaned, "en-US-BrianMultilingualNeural");
   }
 
   return await synthesizeWithEdge(cleaned, configured);

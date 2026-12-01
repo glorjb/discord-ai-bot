@@ -352,13 +352,66 @@ async function resolveDirectOrSingleUrl(
   return null;
 }
 
+const AVOID_TITLE_PATTERNS: Array<{ keyword: string; regex: RegExp }> = [
+  { keyword: "video version", regex: /\bvideo\s+version\b/i },
+  { keyword: "short film", regex: /\bshort\s+film\b/i },
+  { keyword: "music video", regex: /\b(?:official\s+)?music\s+video\b/i },
+  { keyword: "official video", regex: /\bofficial\s+video\b/i },
+  { keyword: "live", regex: /\blive\b/i },
+  { keyword: "reaction", regex: /\breaction\b/i },
+  { keyword: "karaoke", regex: /\bkaraoke\b/i },
+  { keyword: "cover", regex: /\bcover\b/i },
+  { keyword: "slowed", regex: /\b(?:slowed|reverb|sped\s*up|nightcore)\b/i },
+  { keyword: "1 hour", regex: /\b(?:1\s*hour|10\s*hours|loop)\b/i },
+];
+
+function scoreAudioResult(
+  title: string,
+  channelName: string,
+  queryLower: string
+): number {
+  let score = 0;
+
+  // Strongly prefer official YouTube Music auto-generated "- Topic" studio tracks and "Official Audio"
+  if (channelName.endsWith(" - Topic")) score += 40;
+  if (/\bofficial\s+audio\b/i.test(title)) score += 30;
+  else if (/\baudio\b/i.test(title)) score += 15;
+  if (/\blyrics?\b/i.test(title)) score += 8;
+
+  // Penalize video versions, music videos, live recordings, covers, etc. unless explicitly requested
+  for (const { keyword, regex } of AVOID_TITLE_PATTERNS) {
+    if (regex.test(title) && !queryLower.includes(keyword)) {
+      score -= 35;
+    }
+  }
+
+  return score;
+}
+
 async function searchTopTracks(
   query: string,
   requestedBy: string,
   limit = 3
 ): Promise<Track[]> {
-  const results = await ytSearch(query.trim());
-  return results.videos.slice(0, limit).map((v) => ({
+  const cleanedQuery = query.trim();
+  const queryLower = cleanedQuery.toLowerCase();
+  const searchTerm = /\b(video|live|remix|cover|karaoke|radio|mix)\b/i.test(
+    cleanedQuery
+  )
+    ? cleanedQuery
+    : `${cleanedQuery} official audio`;
+
+  const results = await ytSearch(searchTerm);
+  const ranked = results.videos
+    .slice(0, 8)
+    .map((v, idx) => ({
+      video: v,
+      score:
+        scoreAudioResult(v.title, v.author?.name ?? "", queryLower) - idx * 2,
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  return ranked.slice(0, limit).map(({ video: v }) => ({
     title: v.title,
     url: v.url,
     duration: v.timestamp || "Unknown",

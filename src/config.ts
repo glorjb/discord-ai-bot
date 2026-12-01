@@ -8,6 +8,7 @@ export function isBotAdmin(userId: string): boolean {
 }
 
 export const KNOWN_MEMBERS: Record<string, string> = {
+  "1495913226750132224": "Umut",
   "825394730938269696": "Yiğit",
   "675994735793537025": "Arda (Paşa)",
   "753883108872552460": "Berke",
