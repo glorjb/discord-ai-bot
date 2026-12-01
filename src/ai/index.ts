@@ -4,8 +4,20 @@ import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
 
 export { transcribeAudio } from "./stt";
-export { generateReply, clearChannelMemory } from "./llm";
-export { synthesizeSpeech } from "./tts";
+export {
+  generateReply,
+  clearChannelMemory,
+  setChannelPersona,
+  getChannelPersona,
+  summarizeConversation,
+} from "./llm";
+export {
+  synthesizeSpeech,
+  AVAILABLE_TTS_VOICES,
+  getGuildVoice,
+  setGuildVoice,
+} from "./tts";
+export { generateImage, type ImageAspectRatio } from "./image";
 
 const guildWakeWords = new Map<string, string | null>();
 
@@ -36,7 +48,6 @@ function matchWakeWord(transcript: string, wakeWord: string): string | null {
     return null;
   }
 
-  // Strip a leading "hey <wakeWord>," if present, keeping the rest of the prompt
   const leadingPattern = new RegExp(
     `^(?:hey\\s+|ok\\s+|okay\\s+)?${escapeRegExp(wakeWord)}[,:!?.\\s]*`,
     "i"
@@ -95,7 +106,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
     console.log(`[AI] LLM (${llmMs}ms): "${reply}"`);
 
     const ttsStart = performance.now();
-    const audioBuffer = await synthesizeSpeech(reply);
+    const audioBuffer = await synthesizeSpeech(reply, utterance.guildId);
     const ttsMs = Math.round(performance.now() - ttsStart);
     const totalMs = Math.round(performance.now() - totalStart);
 

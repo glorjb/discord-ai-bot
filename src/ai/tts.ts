@@ -2,6 +2,30 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 const DEFAULT_VOICE = "en-US-AndrewNeural";
 
+export const AVAILABLE_TTS_VOICES = [
+  { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
+  { name: "Aria (US Female)", value: "en-US-AriaNeural" },
+  { name: "Guy (US Male)", value: "en-US-GuyNeural" },
+  { name: "Sonia (UK Female)", value: "en-GB-SoniaNeural" },
+  { name: "Ryan (UK Male)", value: "en-GB-RyanNeural" },
+  { name: "Natasha (AU Female)", value: "en-AU-NatashaNeural" },
+  { name: "Nanami (JP Female)", value: "ja-JP-NanamiNeural" },
+  { name: "Ahmet (TR Male)", value: "tr-TR-AhmetNeural" },
+] as const;
+
+const guildVoices = new Map<string, string>();
+
+export function getGuildVoice(guildId?: string): string {
+  if (guildId && guildVoices.has(guildId)) {
+    return guildVoices.get(guildId)!;
+  }
+  return process.env.TTS_VOICE || DEFAULT_VOICE;
+}
+
+export function setGuildVoice(guildId: string, voice: string): void {
+  guildVoices.set(guildId, voice);
+}
+
 function escapeXml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -11,13 +35,16 @@ function escapeXml(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
-export async function synthesizeSpeech(text: string): Promise<Buffer> {
+export async function synthesizeSpeech(
+  text: string,
+  guildId?: string
+): Promise<Buffer> {
   const cleaned = text.trim();
   if (!cleaned) {
     return Buffer.alloc(0);
   }
 
-  const voice = process.env.TTS_VOICE || DEFAULT_VOICE;
+  const voice = getGuildVoice(guildId);
   const tts = new MsEdgeTTS();
 
   try {

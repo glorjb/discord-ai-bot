@@ -1,11 +1,21 @@
 import {
+  AttachmentBuilder,
+  EmbedBuilder,
   Events,
   MessageFlags,
   SlashCommandBuilder,
   type Client,
   type Message,
 } from "discord.js";
-import { clearChannelMemory, generateReply } from "../ai";
+import {
+  clearChannelMemory,
+  generateImage,
+  generateReply,
+  getChannelPersona,
+  setChannelPersona,
+  summarizeConversation,
+  type ImageAspectRatio,
+} from "../ai";
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
@@ -14,7 +24,57 @@ export const resetCommand = new SlashCommandBuilder()
   .setName("reset")
   .setDescription("Clear the AI conversation memory for this channel");
 
-export const textSlashCommands = [resetCommand];
+export const imagineCommand = new SlashCommandBuilder()
+  .setName("imagine")
+  .setDescription("Generate an AI image from a text prompt (100% free)")
+  .addStringOption((opt) =>
+    opt
+      .setName("prompt")
+      .setDescription("Describe the image you want to generate")
+      .setRequired(true)
+  )
+  .addStringOption((opt) =>
+    opt
+      .setName("aspect")
+      .setDescription("Aspect ratio (default: square)")
+      .setRequired(false)
+      .addChoices(
+        { name: "Square (1:1)", value: "square" },
+        { name: "Landscape (16:9)", value: "landscape" },
+        { name: "Portrait (9:16)", value: "portrait" }
+      )
+  );
+
+export const personaCommand = new SlashCommandBuilder()
+  .setName("persona")
+  .setDescription("Set or view a custom AI personality for this channel")
+  .addStringOption((opt) =>
+    opt
+      .setName("prompt")
+      .setDescription(
+        'Personality instructions, or "reset" to restore default (omit to view)'
+      )
+      .setRequired(false)
+  );
+
+export const summarizeCommand = new SlashCommandBuilder()
+  .setName("summarize")
+  .setDescription("Summarize recent messages in this text channel")
+  .addIntegerOption((opt) =>
+    opt
+      .setName("count")
+      .setDescription("Number of recent messages to summarize (5-100, default 25)")
+      .setMinValue(5)
+      .setMaxValue(100)
+      .setRequired(false)
+  );
+
+export const textSlashCommands = [
+  resetCommand,
+  imagineCommand,
+  personaCommand,
+  summarizeCommand,
+];
 
 function isBotTestChannel(message: Message): boolean {
   return (
@@ -99,12 +159,111 @@ export function registerTextHandlers(client: Client): void {
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
-    if (interaction.commandName !== "reset") return;
 
-    clearChannelMemory(interaction.channelId);
-    await interaction.reply({
-      content: "Conversation memory for this channel has been cleared.",
-      flags: MessageFlags.Ephemeral,
-    });
+    if (interaction.commandName === "reset") {
+      clearChannelMemory(interaction.channelId);
+      await interaction.reply({
+        content: "Conversation memory for this channel has been cleared.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (interaction.commandName === "imagine") {
+      const prompt = interaction.options.getString("prompt", true);
+      const aspect =
+        (interaction.options.getString("aspect") as ImageAspectRatio | null) ??
+        "square";
+
+      await interaction.deferReply();
+
+      try {
+        const result = await generateImage(prompt, aspect);
+        const attachment = new AttachmentBuilder(result.buffer, {
+          name: result.filename,
+        });
+
+        const embed = new EmbedBuilder()
+          .setColor(0x57f287)
+          .setTitle("Generated Image")
+          .setDescription(`**Prompt:** ${prompt}`)
+          .setImage(`attachment://${result.filename}`)
+          .setFooter({ text: `Generated with ${result.provider} • ${aspect}` });
+
+        await interaction.editReply({ embeds: [embed], files: [attachment] });
+      } catch (err) {
+        console.error("[Text] /imagine error:", err);
+        await interaction.editReply(
+          "Sorry, image generation failed. Please try again in a moment."
+        );
+      }
+      return;
+    }
+
+    if (interaction.commandName === "persona") {
+      const prompt = interaction.options.getString("prompt")?.trim();
+
+      if (!prompt) {
+        const current = getChannelPersona(interaction.channelId);
+        await interaction.reply({
+          content: current
+            ? `Current persona for this channel:\n> ${current}`
+            : "This channel is using the **default** assistant persona.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      if (["reset", "default", "off", "clear"].includes(prompt.toLowerCase())) {
+        setChannelPersona(interaction.channelId, null);
+        await interaction.reply(
+          "Restored the **default** AI persona for this channel."
+        );
+        return;
+      }
+
+      setChannelPersona(interaction.channelId, prompt);
+      await interaction.reply(`Updated AI persona for this channel:\n> ${prompt}`);
+      return;
+    }
+
+    if (interaction.commandName === "summarize") {
+      if (!interaction.channel || !("messages" in interaction.channel)) {
+        await interaction.reply({
+          content: "Cannot fetch messages in this channel.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const count = interaction.options.getInteger("count") ?? 25;
+      await interaction.deferReply();
+
+      try {
+        const fetched = await interaction.channel.messages.fetch({
+          limit: count,
+        });
+        const lines = [...fetched.values()]
+          .reverse()
+          .filter((m) => m.content.trim().length > 0)
+          .map(
+            (m) =>
+              `${m.member?.displayName ?? m.author.username}: ${m.content.trim()}`
+          );
+
+        const summary = await summarizeConversation(lines);
+        const embed = new EmbedBuilder()
+          .setColor(0xfee75c)
+          .setTitle(`Summary of last ${lines.length} messages`)
+          .setDescription(summary.slice(0, 4096));
+
+        await interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error("[Text] /summarize error:", err);
+        await interaction.editReply(
+          "Could not summarize this channel. Make sure I have permission to read message history."
+        );
+      }
+    }
   });
 }

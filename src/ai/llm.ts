@@ -10,7 +10,7 @@ const MAX_HISTORY_MESSAGES = 15;
 const GEMINI_MODEL = "gemini-2.5-flash";
 const GROQ_MODEL = "llama-3.3-70b-versatile";
 
-const SYSTEM_PROMPT = [
+const DEFAULT_SYSTEM_PROMPT = [
   "You are a helpful, friendly AI assistant in a Discord server.",
   "Messages may come from either text channels or live voice channels, prefixed with the speaker's username.",
   "Keep replies short, natural, and conversational (1-3 sentences) so they sound great when spoken aloud in voice chat.",
@@ -18,6 +18,7 @@ const SYSTEM_PROMPT = [
 ].join(" ");
 
 const channelHistories = new Map<string, ChatMessage[]>();
+const channelPersonas = new Map<string, string>();
 
 let geminiClient: GoogleGenAI | null = null;
 let groqClient: Groq | null = null;
@@ -63,7 +64,34 @@ export function clearChannelMemory(channelId: string): void {
   channelHistories.delete(channelId);
 }
 
-async function generateWithGemini(history: ChatMessage[]): Promise<string> {
+export function setChannelPersona(
+  channelId: string,
+  persona: string | null
+): void {
+  const cleaned = persona?.trim() ?? "";
+  if (cleaned.length === 0) {
+    channelPersonas.delete(channelId);
+  } else {
+    channelPersonas.set(channelId, cleaned);
+  }
+}
+
+export function getChannelPersona(channelId: string): string | null {
+  return channelPersonas.get(channelId) ?? null;
+}
+
+function buildSystemPrompt(channelId: string): string {
+  const custom = channelPersonas.get(channelId);
+  if (!custom) {
+    return DEFAULT_SYSTEM_PROMPT;
+  }
+  return `${DEFAULT_SYSTEM_PROMPT}\n\nCustom persona instructions for this channel: ${custom}`;
+}
+
+async function generateWithGemini(
+  history: ChatMessage[],
+  systemInstruction: string
+): Promise<string> {
   const ai = getGeminiClient();
   const contents = history.map((msg) => ({
     role: msg.role === "assistant" ? "model" : "user",
@@ -74,19 +102,22 @@ async function generateWithGemini(history: ChatMessage[]): Promise<string> {
     model: GEMINI_MODEL,
     contents,
     config: {
-      systemInstruction: SYSTEM_PROMPT,
+      systemInstruction,
     },
   });
 
   return (response.text ?? "").trim();
 }
 
-async function generateWithGroq(history: ChatMessage[]): Promise<string> {
+async function generateWithGroq(
+  history: ChatMessage[],
+  systemInstruction: string
+): Promise<string> {
   const groq = getGroqClient();
   const completion = await groq.chat.completions.create({
     model: GROQ_MODEL,
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: systemInstruction },
       ...history.map((msg) => ({
         role: msg.role,
         content: msg.content,
@@ -95,6 +126,22 @@ async function generateWithGroq(history: ChatMessage[]): Promise<string> {
   });
 
   return (completion.choices[0]?.message?.content ?? "").trim();
+}
+
+async function runProvider(
+  messages: ChatMessage[],
+  systemInstruction: string
+): Promise<string> {
+  const provider = (process.env.LLM_PROVIDER ?? "gemini").toLowerCase();
+  if (provider === "groq") {
+    return await generateWithGroq(messages, systemInstruction);
+  }
+  if (provider === "gemini") {
+    return await generateWithGemini(messages, systemInstruction);
+  }
+  throw new Error(
+    `Unsupported LLM_PROVIDER "${provider}". Expected "gemini" or "groq".`
+  );
 }
 
 export async function generateReply(
@@ -115,21 +162,10 @@ export async function generateReply(
   history.push(userEntry);
   trimHistory(history);
 
-  const provider = (process.env.LLM_PROVIDER ?? "gemini").toLowerCase();
-
   let reply: string;
   try {
-    if (provider === "groq") {
-      reply = await generateWithGroq(history);
-    } else if (provider === "gemini") {
-      reply = await generateWithGemini(history);
-    } else {
-      throw new Error(
-        `Unsupported LLM_PROVIDER "${provider}". Expected "gemini" or "groq".`
-      );
-    }
+    reply = await runProvider(history, buildSystemPrompt(channelId));
   } catch (err) {
-    // Roll back the failed user message so history stays consistent
     const idx = history.lastIndexOf(userEntry);
     if (idx !== -1) {
       history.splice(idx, 1);
@@ -143,4 +179,18 @@ export async function generateReply(
   }
 
   return reply;
+}
+
+export async function summarizeConversation(
+  transcriptLines: string[]
+): Promise<string> {
+  if (transcriptLines.length === 0) {
+    return "There were no recent messages to summarize.";
+  }
+
+  const systemInstruction =
+    "Summarize the following Discord channel conversation into concise, clear bullet points highlighting key topics, decisions, and questions. Keep it under 1,500 characters.";
+
+  const prompt = transcriptLines.join("\n");
+  return await runProvider([{ role: "user", content: prompt }], systemInstruction);
 }

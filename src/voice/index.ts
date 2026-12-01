@@ -17,6 +17,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
   type Client,
+  type VoiceBasedChannel,
 } from "discord.js";
 import ffmpegStatic from "ffmpeg-static";
 import prism from "prism-media";
@@ -38,9 +39,12 @@ interface GuildVoiceSession {
   activeCaptures: Set<string>;
   isSpeaking: boolean;
   activeFfmpeg: ChildProcess | null;
+  playbackToken: number;
 }
 
 const sessions = new Map<string, GuildVoiceSession>();
+const cleanupListeners: Array<(guildId: string) => void> = [];
+let registeredSpeechHandler: SpeechHandler | null = null;
 
 export const joinCommand = new SlashCommandBuilder()
   .setName("join")
@@ -52,9 +56,31 @@ export const leaveCommand = new SlashCommandBuilder()
 
 export const stopCommand = new SlashCommandBuilder()
   .setName("stop")
-  .setDescription("Interrupt the bot's current voice playback");
+  .setDescription("Interrupt voice playback and clear any music queue");
 
 export const voiceSlashCommands = [joinCommand, leaveCommand, stopCommand];
+
+export function onVoiceSessionCleanup(
+  listener: (guildId: string) => void
+): void {
+  cleanupListeners.push(listener);
+}
+
+export function getVoiceSessionInfo(guildId: string): {
+  connected: boolean;
+  channelId: string | null;
+  speaking: boolean;
+} {
+  const session = sessions.get(guildId);
+  if (!session) {
+    return { connected: false, channelId: null, speaking: false };
+  }
+  return {
+    connected: true,
+    channelId: session.channelId,
+    speaking: isBotSpeaking(guildId),
+  };
+}
 
 export function isBotSpeaking(guildId: string): boolean {
   const session = sessions.get(guildId);
@@ -70,7 +96,10 @@ export function stopPlayback(guildId: string): boolean {
   const session = sessions.get(guildId);
   if (!session) return false;
 
-  const wasSpeaking = isBotSpeaking(guildId);
+  const wasSpeaking =
+    isBotSpeaking(guildId) ||
+    session.player.state.status === AudioPlayerStatus.Paused;
+  session.playbackToken += 1;
   session.isSpeaking = false;
 
   if (session.activeFfmpeg && !session.activeFfmpeg.killed) {
@@ -80,6 +109,20 @@ export function stopPlayback(guildId: string): boolean {
 
   session.player.stop(true);
   return wasSpeaking;
+}
+
+export function pausePlayback(guildId: string): boolean {
+  const session = sessions.get(guildId);
+  if (!session) return false;
+  if (session.player.state.status !== AudioPlayerStatus.Playing) return false;
+  return session.player.pause(true);
+}
+
+export function resumePlayback(guildId: string): boolean {
+  const session = sessions.get(guildId);
+  if (!session) return false;
+  if (session.player.state.status !== AudioPlayerStatus.Paused) return false;
+  return session.player.unpause();
 }
 
 export async function playAudioBuffer(
@@ -95,8 +138,8 @@ export async function playAudioBuffer(
     throw new Error("ffmpeg-static binary path is unavailable.");
   }
 
-  // Stop any previous playback before starting the new clip
   stopPlayback(guildId);
+  const token = ++session.playbackToken;
   session.isSpeaking = true;
 
   return new Promise<void>((resolve, reject) => {
@@ -125,9 +168,11 @@ export async function playAudioBuffer(
     const finish = (err?: Error) => {
       if (settled) return;
       settled = true;
-      session.isSpeaking = false;
-      if (session.activeFfmpeg === ffmpeg) {
-        session.activeFfmpeg = null;
+      if (session.playbackToken === token) {
+        session.isSpeaking = false;
+        if (session.activeFfmpeg === ffmpeg) {
+          session.activeFfmpeg = null;
+        }
       }
       session.player.off(AudioPlayerStatus.Idle, onIdle);
       session.player.off("error", onPlayerError);
@@ -172,12 +217,122 @@ export async function playAudioBuffer(
   });
 }
 
+export function playAudioUrl(
+  guildId: string,
+  streamUrl: string,
+  callbacks?: {
+    onFinish?: () => void;
+    onError?: (err: Error) => void;
+  }
+): void {
+  const session = sessions.get(guildId);
+  if (!session) {
+    callbacks?.onError?.(new Error("Not connected to a voice channel."));
+    return;
+  }
+
+  if (!ffmpegStatic) {
+    callbacks?.onError?.(new Error("ffmpeg-static binary path is unavailable."));
+    return;
+  }
+
+  stopPlayback(guildId);
+  const token = ++session.playbackToken;
+  session.isSpeaking = true;
+
+  const ffmpeg = spawn(
+    ffmpegStatic as string,
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-reconnect",
+      "1",
+      "-reconnect_streamed",
+      "1",
+      "-reconnect_delay_max",
+      "5",
+      "-i",
+      streamUrl,
+      "-vn",
+      "-f",
+      "s16le",
+      "-ar",
+      String(SAMPLE_RATE),
+      "-ac",
+      String(CHANNELS),
+      "pipe:1",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
+
+  session.activeFfmpeg = ffmpeg;
+
+  let settled = false;
+  const finish = (err?: Error) => {
+    if (settled) return;
+    settled = true;
+
+    const wasInterrupted = session.playbackToken !== token;
+    if (!wasInterrupted) {
+      session.isSpeaking = false;
+      if (session.activeFfmpeg === ffmpeg) {
+        session.activeFfmpeg = null;
+      }
+    }
+
+    session.player.off(AudioPlayerStatus.Idle, onIdle);
+    session.player.off("error", onPlayerError);
+
+    if (wasInterrupted) return;
+    if (err) {
+      callbacks?.onError?.(err);
+    } else {
+      callbacks?.onFinish?.();
+    }
+  };
+
+  const onIdle = () => finish();
+  const onPlayerError = (err: Error) => {
+    console.error(`[Voice] Stream AudioPlayer error in guild ${guildId}:`, err);
+    finish(err);
+  };
+
+  ffmpeg.on("error", (err) => {
+    console.error("[Voice] Stream FFmpeg spawn error:", err);
+    finish(err);
+  });
+
+  ffmpeg.stderr.on("data", (data: Buffer) => {
+    const msg = data.toString().trim();
+    if (msg) {
+      console.error(`[Voice] Stream FFmpeg stderr: ${msg}`);
+    }
+  });
+
+  const resource = createAudioResource(ffmpeg.stdout, {
+    inputType: StreamType.Raw,
+  });
+
+  session.player.once(AudioPlayerStatus.Idle, onIdle);
+  session.player.once("error", onPlayerError);
+  session.player.play(resource);
+}
+
 function cleanupSession(guildId: string): void {
   const session = sessions.get(guildId);
   if (!session) return;
 
   stopPlayback(guildId);
   sessions.delete(guildId);
+
+  for (const listener of cleanupListeners) {
+    try {
+      listener(guildId);
+    } catch (err) {
+      console.error("[Voice] Cleanup listener error:", err);
+    }
+  }
 
   try {
     if (session.connection.state.status !== VoiceConnectionStatus.Destroyed) {
@@ -196,7 +351,7 @@ function attachReceiver(
   const { connection, guildId, channelId, activeCaptures } = session;
 
   connection.receiver.speaking.on("start", (userId) => {
-    // Ignore audio while the bot itself is speaking to prevent feedback loops
+    // Ignore audio while the bot itself is speaking or playing music
     if (isBotSpeaking(guildId)) return;
     if (activeCaptures.has(userId)) return;
 
@@ -243,7 +398,6 @@ function attachReceiver(
     decoder.on("end", async () => {
       cleanupCapture();
 
-      // Re-check in case the bot started speaking while we were capturing
       if (isBotSpeaking(guildId)) return;
 
       const pcmBuffer = Buffer.concat(pcmChunks);
@@ -287,10 +441,74 @@ function attachReceiver(
   });
 }
 
+export async function ensureVoiceConnection(
+  client: Client,
+  voiceChannel: VoiceBasedChannel
+): Promise<void> {
+  const guildId = voiceChannel.guild.id;
+  const existing = sessions.get(guildId);
+
+  if (existing && existing.channelId === voiceChannel.id) {
+    return;
+  }
+
+  cleanupSession(guildId);
+
+  const connection = joinVoiceChannel({
+    channelId: voiceChannel.id,
+    guildId,
+    adapterCreator: voiceChannel.guild.voiceAdapterCreator,
+    selfDeaf: false,
+    selfMute: false,
+  });
+
+  const player = createAudioPlayer();
+  connection.subscribe(player);
+
+  const session: GuildVoiceSession = {
+    guildId,
+    channelId: voiceChannel.id,
+    connection,
+    player,
+    activeCaptures: new Set(),
+    isSpeaking: false,
+    activeFfmpeg: null,
+    playbackToken: 0,
+  };
+  sessions.set(guildId, session);
+
+  connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    try {
+      await Promise.race([
+        entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+        entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+      ]);
+    } catch {
+      cleanupSession(guildId);
+    }
+  });
+
+  connection.on(VoiceConnectionStatus.Destroyed, () => {
+    sessions.delete(guildId);
+  });
+
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    if (registeredSpeechHandler) {
+      attachReceiver(client, session, registeredSpeechHandler);
+    }
+  } catch (err) {
+    cleanupSession(guildId);
+    throw err;
+  }
+}
+
 export function registerVoiceHandlers(
   client: Client,
   onSpeech: SpeechHandler
 ): void {
+  registeredSpeechHandler = onSpeech;
+
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
 
@@ -314,55 +532,13 @@ export function registerVoiceHandlers(
 
       await interaction.deferReply();
 
-      // Clean up any existing session in this guild
-      cleanupSession(interaction.guild.id);
-
-      const connection = joinVoiceChannel({
-        channelId: voiceChannel.id,
-        guildId: interaction.guild.id,
-        adapterCreator: interaction.guild.voiceAdapterCreator,
-        selfDeaf: false,
-        selfMute: false,
-      });
-
-      const player = createAudioPlayer();
-      connection.subscribe(player);
-
-      const session: GuildVoiceSession = {
-        guildId: interaction.guild.id,
-        channelId: voiceChannel.id,
-        connection,
-        player,
-        activeCaptures: new Set(),
-        isSpeaking: false,
-        activeFfmpeg: null,
-      };
-      sessions.set(interaction.guild.id, session);
-
-      connection.on(VoiceConnectionStatus.Disconnected, async () => {
-        try {
-          await Promise.race([
-            entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-            entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-          ]);
-        } catch {
-          cleanupSession(interaction.guild!.id);
-        }
-      });
-
-      connection.on(VoiceConnectionStatus.Destroyed, () => {
-        sessions.delete(interaction.guild!.id);
-      });
-
       try {
-        await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
-        attachReceiver(client, session, onSpeech);
+        await ensureVoiceConnection(client, voiceChannel);
         await interaction.editReply(
           `Joined **${voiceChannel.name}** with DAVE E2EE enabled. Speak whenever you're ready!`
         );
       } catch (err) {
         console.error("[Voice] Failed to become ready:", err);
-        cleanupSession(interaction.guild.id);
         await interaction.editReply(
           "Could not connect to the voice channel in time. Please try again."
         );
@@ -394,10 +570,17 @@ export function registerVoiceHandlers(
       }
 
       const stopped = stopPlayback(interaction.guildId);
+      for (const listener of cleanupListeners) {
+        try {
+          listener(interaction.guildId);
+        } catch {
+          // ignore
+        }
+      }
       await interaction.reply({
         content: stopped
-          ? "Stopped speaking."
-          : "I wasn't speaking right now.",
+          ? "Stopped playback and cleared the music queue."
+          : "Nothing was playing right now.",
         flags: MessageFlags.Ephemeral,
       });
     }
