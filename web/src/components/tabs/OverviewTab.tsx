@@ -11,6 +11,7 @@ import {
   Radio,
   Server,
   Square,
+  Trophy,
   Volume2,
   Wifi,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import type {
   BotStatus,
   DashboardTab,
   GuildDetail,
+  LeaderboardEntry,
   VoiceUtteranceEvent,
 } from "@/lib/types";
 import { formatTime, formatUptime } from "@/lib/utils";
@@ -29,6 +31,7 @@ interface OverviewTabProps {
   status: BotStatus | null;
   guild: GuildDetail | null;
   utterances: VoiceUtteranceEvent[];
+  leaderboard: LeaderboardEntry[];
   onNavigate: (tab: DashboardTab) => void;
   onStopAll: () => void;
 }
@@ -51,6 +54,7 @@ export function OverviewTab({
   status,
   guild,
   utterances,
+  leaderboard,
   onNavigate,
   onStopAll,
 }: OverviewTabProps) {
@@ -344,6 +348,72 @@ export function OverviewTab({
                 <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                   → {utt.reply}
                 </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </motion.div>
+      {/* Server Activity Leaderboard */}
+      <motion.div
+        custom={7}
+        initial="hidden"
+        animate="show"
+        variants={cardVariants}
+        className="panel-surface rounded-xl p-5"
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Trophy className="h-4 w-4 text-amber-400" />
+            <h3 className="text-sm font-semibold text-zinc-100">
+              {t.overview.leaderboardTitle}
+            </h3>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-500">
+            /stats
+          </span>
+        </div>
+
+        {leaderboard.length === 0 ? (
+          <p className="py-6 text-center text-sm text-zinc-500">
+            {t.overview.noStats}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {leaderboard.slice(0, 6).map((entry, idx) => (
+              <div
+                key={entry.userId}
+                className="panel-raised flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2.5"
+              >
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`w-5 font-mono text-xs font-bold ${
+                      idx === 0 ? "text-amber-400" : "text-zinc-500"
+                    }`}
+                  >
+                    #{idx + 1}
+                  </span>
+                  <span className="text-sm font-medium text-zinc-100">
+                    {entry.displayName}
+                  </span>
+                </div>
+                <div className="flex items-center gap-4 font-mono text-xs text-zinc-400">
+                  <span>
+                    {t.overview.voiceTime}:{" "}
+                    <strong className="text-zinc-200">
+                      {formatUptime(entry.voiceSeconds * 1000)}
+                    </strong>
+                  </span>
+                  <span>
+                    {t.overview.songs}:{" "}
+                    <strong className="text-zinc-200">{entry.songsPlayed}</strong>
+                  </span>
+                  <span>
+                    {t.overview.messages}:{" "}
+                    <strong className="text-zinc-200">
+                      {entry.messagesSent}
+                    </strong>
+                  </span>
+                </div>
               </div>
             ))}
           </div>

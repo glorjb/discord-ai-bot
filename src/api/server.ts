@@ -44,6 +44,72 @@ import {
 
 const sseClients = new Set<ServerResponse>();
 
+interface BotLogEntry {
+  id: string;
+  timestamp: string;
+  level: "info" | "warn" | "error";
+  source: string;
+  message: string;
+}
+
+const MAX_LOGS = 250;
+const MAX_UTTERANCES = 50;
+const logBuffer: BotLogEntry[] = [];
+const utteranceBuffer: Array<Record<string, unknown>> = [];
+let consoleHooked = false;
+let logSeq = 0;
+
+function formatLogArgs(args: unknown[]): string {
+  return args
+    .map((arg) => {
+      if (typeof arg === "string") return arg;
+      if (arg instanceof Error) return arg.stack ?? arg.message;
+      try {
+        return JSON.stringify(arg);
+      } catch {
+        return String(arg);
+      }
+    })
+    .join(" ");
+}
+
+function pushBotLog(level: "info" | "warn" | "error", args: unknown[]): void {
+  const message = formatLogArgs(args);
+  const match = message.match(/^\[([A-Za-z0-9_-]+)\]/);
+  logSeq += 1;
+  const entry: BotLogEntry = {
+    id: `log-${Date.now()}-${logSeq}`,
+    timestamp: new Date().toISOString(),
+    level,
+    source: match ? match[1] : "Bot",
+    message,
+  };
+  logBuffer.push(entry);
+  if (logBuffer.length > MAX_LOGS) logBuffer.shift();
+  broadcastEvent("bot:log", entry);
+}
+
+function installConsoleCapture(): void {
+  if (consoleHooked) return;
+  consoleHooked = true;
+  const origLog = console.log.bind(console);
+  const origWarn = console.warn.bind(console);
+  const origError = console.error.bind(console);
+
+  console.log = (...args: unknown[]) => {
+    origLog(...args);
+    pushBotLog("info", args);
+  };
+  console.warn = (...args: unknown[]) => {
+    origWarn(...args);
+    pushBotLog("warn", args);
+  };
+  console.error = (...args: unknown[]) => {
+    origError(...args);
+    pushBotLog("error", args);
+  };
+}
+
 function broadcastEvent(event: string, data: unknown): void {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of [...sseClients]) {
@@ -85,10 +151,20 @@ function isAuthorized(req: IncomingMessage): boolean {
 }
 
 export function startDashboardApi(client: Client): http.Server {
+  installConsoleCapture();
   const port = Number(process.env.DASHBOARD_API_PORT || 3001);
 
   onVoiceUtteranceProcessed((ev) => {
-    broadcastEvent("voice:utterance", ev);
+    const entry = {
+      id: `utt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      ...ev,
+      totalMs:
+        (ev.sttMs ?? 0) + (ev.llmMs ?? 0) + (ev.ttsMs ?? 0),
+    };
+    utteranceBuffer.push(entry);
+    if (utteranceBuffer.length > MAX_UTTERANCES) utteranceBuffer.shift();
+    broadcastEvent("voice:utterance", entry);
   });
 
   onMusicStateChange((guildId) => {
@@ -121,6 +197,15 @@ export function startDashboardApi(client: Client): http.Server {
     const method = req.method ?? "GET";
 
     try {
+      // Recent logs & utterances snapshot (reliable fallback for serverless proxies)
+      if (method === "GET" && pathname === "/api/logs") {
+        sendJson(res, 200, {
+          logs: logBuffer,
+          utterances: [...utteranceBuffer].reverse(),
+        });
+        return;
+      }
+
       // SSE live event stream
       if (method === "GET" && pathname === "/api/events") {
         res.writeHead(200, {
@@ -130,7 +215,13 @@ export function startDashboardApi(client: Client): http.Server {
           "Access-Control-Allow-Origin":
             process.env.DASHBOARD_CORS_ORIGIN || "*",
         });
-        res.write(`event: connected\ndata: {"ok":true}\n\n`);
+        res.write(
+          `event: connected\ndata: ${JSON.stringify({
+            ok: true,
+            logs: logBuffer.slice(-80),
+            utterances: [...utteranceBuffer].slice(-30).reverse(),
+          })}\n\n`
+        );
         sseClients.add(res);
         req.on("close", () => sseClients.delete(res));
         return;

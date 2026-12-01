@@ -3,13 +3,18 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  HeadphoneOff,
+  Headphones,
   Mic,
+  MicOff,
   PhoneCall,
   PhoneOff,
   Radio,
   RotateCcw,
   Send,
+  Shield,
   Square,
+  UserX,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -29,6 +34,11 @@ interface VoiceTabProps {
   onStopPlayback: () => Promise<void>;
   onSayText: (text: string) => Promise<void>;
   onToggleGreetings: (enabled: boolean) => Promise<void>;
+  onModAction: (payload: {
+    userId: string;
+    action: "mute" | "unmute" | "deafen" | "undeafen" | "disconnect" | "move";
+    channelId?: string;
+  }) => Promise<void>;
 }
 
 export function VoiceTab({
@@ -42,6 +52,7 @@ export function VoiceTab({
   onStopPlayback,
   onSayText,
   onToggleGreetings,
+  onModAction,
 }: VoiceTabProps) {
   const voiceChannels =
     guild?.channels.filter((ch) => ch.type === "voice") ?? [];
@@ -343,6 +354,139 @@ export function VoiceTab({
             />
           </button>
         </div>
+      </div>
+
+      {/* Voice Channel Moderation (/mod) */}
+      <div className="panel-surface rounded-xl p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-amber-400" />
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {t.voice.modTitle}
+              </h3>
+              <p className="text-xs text-zinc-400">{t.voice.modDesc}</p>
+            </div>
+          </div>
+          <span className="font-mono text-xs text-zinc-500">
+            {guild.voiceMembers?.length ?? 0}
+          </span>
+        </div>
+
+        {!guild.voiceMembers || guild.voiceMembers.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-white/[0.08] py-8 text-center text-sm text-zinc-500">
+            {t.voice.noVoiceMembers}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {guild.voiceMembers.map((member) => {
+              const chName =
+                voiceChannels.find((c) => c.id === member.channelId)?.name ??
+                member.channelId;
+              return (
+                <div
+                  key={member.id}
+                  className="panel-raised flex flex-wrap items-center justify-between gap-3 rounded-lg px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-zinc-100">
+                      {member.name}
+                    </p>
+                    <p className="font-mono text-[11px] text-zinc-500">
+                      🔊 {chName}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onModAction({
+                          userId: member.id,
+                          action: member.mute ? "unmute" : "mute",
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        member.mute
+                          ? "border-amber-400/40 bg-amber-400/15 text-amber-300"
+                          : "border-white/[0.08] bg-zinc-950 text-zinc-300 hover:bg-white/[0.05]"
+                      }`}
+                    >
+                      {member.mute ? (
+                        <Mic className="h-3 w-3" />
+                      ) : (
+                        <MicOff className="h-3 w-3" />
+                      )}
+                      {member.mute ? t.voice.unmute : t.voice.mute}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onModAction({
+                          userId: member.id,
+                          action: member.deaf ? "undeafen" : "deafen",
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        member.deaf
+                          ? "border-amber-400/40 bg-amber-400/15 text-amber-300"
+                          : "border-white/[0.08] bg-zinc-950 text-zinc-300 hover:bg-white/[0.05]"
+                      }`}
+                    >
+                      {member.deaf ? (
+                        <Headphones className="h-3 w-3" />
+                      ) : (
+                        <HeadphoneOff className="h-3 w-3" />
+                      )}
+                      {member.deaf ? t.voice.undeafen : t.voice.deafen}
+                    </button>
+
+                    {voiceChannels.length > 1 && (
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const target = e.target.value;
+                          if (!target) return;
+                          e.target.value = "";
+                          void onModAction({
+                            userId: member.id,
+                            action: "move",
+                            channelId: target,
+                          });
+                        }}
+                        className="rounded-md border border-white/[0.08] bg-zinc-950 px-2 py-1 text-[11px] text-zinc-300 focus:border-amber-400/60 focus:outline-none"
+                      >
+                        <option value="">{t.voice.moveTo}</option>
+                        {voiceChannels
+                          .filter((c) => c.id !== member.channelId)
+                          .map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                      </select>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onModAction({
+                          userId: member.id,
+                          action: "disconnect",
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-300 transition-colors hover:bg-red-500/20"
+                    >
+                      <UserX className="h-3 w-3" />
+                      {t.voice.disconnect}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Live Voice Transcript Feed */}

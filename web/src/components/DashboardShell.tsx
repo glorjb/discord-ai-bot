@@ -20,6 +20,7 @@ import { getDictionary } from "@/lib/i18n";
 import {
   INITIAL_DEMO_GUILD_DETAILS,
   INITIAL_DEMO_GUILDS,
+  INITIAL_DEMO_LEADERBOARD,
   INITIAL_DEMO_LOGS,
   INITIAL_DEMO_MEMORIES,
   INITIAL_DEMO_STATUS,
@@ -33,6 +34,7 @@ import type {
   DashboardTab,
   GuildDetail,
   GuildSummary,
+  LeaderboardEntry,
   Locale,
   MemoryEntry,
   MusicUpdateEvent,
@@ -78,6 +80,7 @@ export function DashboardShell({
   const [logs, setLogs] = useState<BotLogEvent[]>([]);
   const [utterances, setUtterances] = useState<VoiceUtteranceEvent[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -151,6 +154,7 @@ export function DashboardShell({
     setLogs(INITIAL_DEMO_LOGS);
     setUtterances(INITIAL_DEMO_UTTERANCES);
     setMemories(INITIAL_DEMO_MEMORIES);
+    setLeaderboard(INITIAL_DEMO_LEADERBOARD);
     setStreamConnected(true);
   }, []);
 
@@ -192,17 +196,24 @@ export function DashboardShell({
     }
   }, [demoMode, user]);
 
-  // Fetch selected guild detail in live mode
+  // Fetch selected guild detail + stats in live mode
   const fetchLiveGuildDetail = useCallback(
     async (guildId: string) => {
       if (demoMode || !user || !guildId) return;
       try {
-        const res = await fetch(`/api/bot/guilds/${guildId}`, {
-          cache: "no-store",
-        });
-        if (res.ok) {
-          const detail = (await res.json()) as GuildDetail;
+        const [detailRes, statsRes] = await Promise.all([
+          fetch(`/api/bot/guilds/${guildId}`, { cache: "no-store" }),
+          fetch(`/api/bot/guilds/${guildId}/stats`, { cache: "no-store" }),
+        ]);
+        if (detailRes.ok) {
+          const detail = (await detailRes.json()) as GuildDetail;
           setGuildDetail(detail);
+        }
+        if (statsRes.ok) {
+          const statsData = (await statsRes.json()) as {
+            leaderboard: LeaderboardEntry[];
+          };
+          setLeaderboard(statsData.leaderboard ?? []);
         }
       } catch {
         // ignore
@@ -218,14 +229,40 @@ export function DashboardShell({
     }
   }, [demoMode, selectedGuildId, demoGuildsMap]);
 
-  // Live bootstrap + SSE subscription
+  // Live bootstrap + reliable log polling + SSE subscription
   useEffect(() => {
     if (!user || demoMode) return;
 
+    const fetchLogsSnapshot = async () => {
+      try {
+        const res = await fetch("/api/bot/logs", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          logs?: BotLogEvent[];
+          utterances?: VoiceUtteranceEvent[];
+        };
+        if (Array.isArray(data.logs)) {
+          setLogs(data.logs);
+          setStreamConnected(true);
+        }
+        if (Array.isArray(data.utterances)) {
+          setUtterances(data.utterances);
+        }
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+
     void fetchLiveBootstrap();
-    const interval = setInterval(() => {
+    void fetchLogsSnapshot();
+
+    const bootstrapInterval = setInterval(() => {
       void fetchLiveBootstrap();
     }, 15_000);
+
+    const logsInterval = setInterval(() => {
+      void fetchLogsSnapshot();
+    }, 3_500);
 
     const es = new EventSource("/api/bot/events");
 
@@ -237,7 +274,7 @@ export function DashboardShell({
           utterances?: VoiceUtteranceEvent[];
         };
         if (payload.logs) setLogs(payload.logs);
-        if (payload.utterances) setUtterances(payload.utterances.reverse());
+        if (payload.utterances) setUtterances(payload.utterances);
       } catch {
         // ignore
       }
@@ -246,7 +283,11 @@ export function DashboardShell({
     es.addEventListener("bot:log", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as BotLogEvent;
-        setLogs((prev) => [...prev.slice(-240), entry]);
+        setLogs((prev) =>
+          prev.some((item) => item.id === entry.id)
+            ? prev
+            : [...prev.slice(-240), entry]
+        );
       } catch {
         // ignore
       }
@@ -257,7 +298,11 @@ export function DashboardShell({
         const entry = JSON.parse(
           (ev as MessageEvent).data
         ) as VoiceUtteranceEvent;
-        setUtterances((prev) => [entry, ...prev.slice(0, 49)]);
+        setUtterances((prev) =>
+          prev.some((item) => item.id === entry.id)
+            ? prev
+            : [entry, ...prev.slice(0, 49)]
+        );
       } catch {
         // ignore
       }
@@ -285,11 +330,12 @@ export function DashboardShell({
     });
 
     es.onerror = () => {
-      setStreamConnected(false);
+      // Polling keeps logs alive even when serverless SSE closes
     };
 
     return () => {
-      clearInterval(interval);
+      clearInterval(bootstrapInterval);
+      clearInterval(logsInterval);
       es.close();
       setStreamConnected(false);
     };
@@ -913,6 +959,53 @@ export function DashboardShell({
     }
   };
 
+  const handleModAction = async (payload: {
+    userId: string;
+    action: "mute" | "unmute" | "deafen" | "undeafen" | "disconnect" | "move";
+    channelId?: string;
+  }) => {
+    if (!selectedGuildId) return;
+    if (demoMode) {
+      patchDemoGuild((g) => {
+        const current = g.voiceMembers ?? [];
+        const next =
+          payload.action === "disconnect"
+            ? current.filter((m) => m.id !== payload.userId)
+            : current.map((m) => {
+                if (m.id !== payload.userId) return m;
+                if (payload.action === "mute") return { ...m, mute: true };
+                if (payload.action === "unmute") return { ...m, mute: false };
+                if (payload.action === "deafen") return { ...m, deaf: true };
+                if (payload.action === "undeafen") return { ...m, deaf: false };
+                if (payload.action === "move" && payload.channelId) {
+                  return { ...m, channelId: payload.channelId };
+                }
+                return m;
+              });
+        return { ...g, voiceMembers: next };
+      });
+      appendDemoLog(
+        "Mod",
+        `[Mod] Applied "${payload.action}" on user ${payload.userId}`
+      );
+      pushToast(t.toasts.modApplied);
+      return;
+    }
+    try {
+      await callBotApi(`guilds/${selectedGuildId}/mod`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
+      pushToast(t.toasts.modApplied);
+    } catch (err) {
+      pushToast(
+        `${t.toasts.errorPrefix} ${(err as Error).message}`,
+        "error"
+      );
+    }
+  };
+
   const handleSignOut = async () => {
     if (demoMode) {
       setDemoMode(false);
@@ -1190,6 +1283,7 @@ export function DashboardShell({
                   status={status}
                   guild={guildDetail}
                   utterances={utterances}
+                  leaderboard={leaderboard}
                   onNavigate={setActiveTab}
                   onStopAll={() => void handleStopPlayback()}
                 />
@@ -1207,6 +1301,7 @@ export function DashboardShell({
                   onStopPlayback={handleStopPlayback}
                   onSayText={handleSayText}
                   onToggleGreetings={handleToggleGreetings}
+                  onModAction={handleModAction}
                 />
               )}
 

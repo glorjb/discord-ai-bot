@@ -89,12 +89,29 @@ export interface MusicUpdateEvent extends MusicQueueState {
   guildId: string;
 }
 
+export interface VoiceMember {
+  id: string;
+  name: string;
+  channelId: string;
+  mute: boolean;
+  deaf: boolean;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  displayName: string;
+  voiceSeconds: number;
+  songsPlayed: number;
+  messagesSent: number;
+}
+
 export interface GuildDetail {
   id: string;
   name: string;
   iconUrl: string | null;
   memberCount?: number;
   channels: GuildChannel[];
+  voiceMembers?: VoiceMember[];
   voice: VoiceSessionInfo;
   ttsVoice: string;
   availableVoices: TtsVoiceOption[];
