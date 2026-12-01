@@ -10,13 +10,17 @@ import {
 import {
   AVAILABLE_TTS_VOICES,
   DEFAULT_WAKE_WORD,
+  addMemory,
+  clearMemories,
   getGuildVoice,
   getWakeWord,
   handleVoiceUtterance,
+  listMemories,
+  removeMemory,
   setGuildVoice,
   setWakeWord,
 } from "./ai";
-import { isBotAdmin } from "./config";
+import { isBotAdmin, resolveMemberName } from "./config";
 import {
   getNowPlaying,
   musicSlashCommands,
@@ -60,6 +64,40 @@ const statusCommand = new SlashCommandBuilder()
   .setName("status")
   .setDescription("Show bot status, active AI providers, and voice/music state");
 
+const memoryCommand = new SlashCommandBuilder()
+  .setName("memory")
+  .setDescription("Manage J.A.R.V.I.S. persistent server memory")
+  .addSubcommand((sub) =>
+    sub.setName("list").setDescription("View stored long-term facts")
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("add")
+      .setDescription("Add a verified fact to memory (admins only)")
+      .addStringOption((opt) =>
+        opt
+          .setName("fact")
+          .setDescription("Short factual note (max 200 chars)")
+          .setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("remove")
+      .setDescription("Remove a memory entry by ID (admins only)")
+      .addIntegerOption((opt) =>
+        opt
+          .setName("id")
+          .setDescription("Memory entry ID from /memory list")
+          .setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("clear")
+      .setDescription("Clear all persistent memory entries (admins only)")
+  );
+
 const allSlashCommands = [
   ...voiceSlashCommands,
   ...musicSlashCommands,
@@ -67,6 +105,7 @@ const allSlashCommands = [
   wakewordCommand,
   voiceSelectCommand,
   statusCommand,
+  memoryCommand,
 ];
 
 function formatUptime(ms: number): string {
@@ -230,6 +269,83 @@ client.on(Events.InteractionCreate, async (interaction) => {
       );
 
     await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  if (interaction.commandName === "memory") {
+    const sub = interaction.options.getSubcommand();
+
+    if (sub === "list") {
+      const entries = listMemories();
+      if (entries.length === 0) {
+        await interaction.reply({
+          content: "No persistent memories are currently stored.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const lines = entries.map((e) => `\`#${e.id}\` ${e.fact}`);
+      const embed = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`J.A.R.V.I.S. Memory (${entries.length})`)
+        .setDescription(lines.join("\n").slice(0, 4096));
+
+      await interaction.reply({
+        embeds: [embed],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You do not have permission to modify J.A.R.V.I.S. memory.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (sub === "add") {
+      const fact = interaction.options.getString("fact", true);
+      const author = resolveMemberName(
+        interaction.user.id,
+        interaction.user.username
+      );
+      const result = addMemory(fact, author);
+      if (!result.ok || !result.entry) {
+        await interaction.reply({
+          content: result.reason ?? "Could not add memory entry.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.reply({
+        content: `Stored memory \`#${result.entry.id}\`: ${result.entry.fact}`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (sub === "remove") {
+      const id = interaction.options.getInteger("id", true);
+      const removed = removeMemory(id);
+      await interaction.reply({
+        content: removed
+          ? `Removed memory \`#${id}\`.`
+          : `No memory entry found with ID \`#${id}\`.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (sub === "clear") {
+      const count = clearMemories();
+      await interaction.reply({
+        content: `Cleared ${count} persistent memory ${count === 1 ? "entry" : "entries"}.`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
   }
 });
 

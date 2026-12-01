@@ -18,6 +18,13 @@ export {
   setGuildVoice,
 } from "./tts";
 export { generateImage, type ImageAspectRatio } from "./image";
+export {
+  addMemory,
+  clearMemories,
+  listMemories,
+  removeMemory,
+  type MemoryEntry,
+} from "./memory";
 
 export const DEFAULT_WAKE_WORD = "OK JARVIS";
 

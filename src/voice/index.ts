@@ -21,6 +21,7 @@ import {
 } from "discord.js";
 import ffmpegStatic from "ffmpeg-static";
 import prism from "prism-media";
+import { resolveMemberName } from "../config";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import { pcmToWav } from "./wav";
 
@@ -449,16 +450,17 @@ function attachReceiver(
         return;
       }
 
-      let username = cachedMember?.displayName ?? userId;
+      let displayName = cachedMember?.displayName ?? userId;
       if (!cachedMember && guild) {
         try {
           const member = await guild.members.fetch(userId);
           if (member.user.bot) return;
-          username = member.displayName;
+          displayName = member.displayName;
         } catch {
           // Fall back to userId if member fetch fails
         }
       }
+      const username = resolveMemberName(userId, displayName);
 
       const utterance: VoiceUtterance = {
         guildId,

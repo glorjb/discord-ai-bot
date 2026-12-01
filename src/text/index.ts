@@ -16,7 +16,7 @@ import {
   summarizeConversation,
   type ImageAspectRatio,
 } from "../ai";
-import { isBotAdmin } from "../config";
+import { isBotAdmin, resolveMemberName } from "../config";
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
@@ -134,7 +134,9 @@ export function registerTextHandlers(client: Client): void {
         await message.channel.sendTyping();
       }
 
-      const username = message.member?.displayName ?? message.author.username;
+      const fallbackName =
+        message.member?.displayName ?? message.author.username;
+      const username = resolveMemberName(message.author.id, fallbackName);
       const reply = await generateReply(message.channelId, username, prompt);
 
       if (!reply) return;
@@ -269,7 +271,7 @@ export function registerTextHandlers(client: Client): void {
           .filter((m) => m.content.trim().length > 0)
           .map(
             (m) =>
-              `${m.member?.displayName ?? m.author.username}: ${m.content.trim()}`
+              `${resolveMemberName(m.author.id, m.member?.displayName ?? m.author.username)}: ${m.content.trim()}`
           );
 
         const summary = await summarizeConversation(lines);
