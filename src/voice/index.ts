@@ -352,6 +352,12 @@ export function playAudioUrl(
   session.player.play(resource);
 }
 
+export function leaveVoiceChannel(guildId: string): boolean {
+  if (!sessions.has(guildId)) return false;
+  cleanupSession(guildId);
+  return true;
+}
+
 function cleanupSession(guildId: string): void {
   const session = sessions.get(guildId);
   if (!session) return;

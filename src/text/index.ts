@@ -17,9 +17,96 @@ import {
   type ImageAspectRatio,
 } from "../ai";
 import { isBotAdmin, resolveMemberName } from "../config";
+import { clearMusicQueue } from "../music";
+import {
+  ensureVoiceConnection,
+  leaveVoiceChannel,
+  stopPlayback,
+} from "../voice";
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
+
+const JOIN_VC_PATTERN =
+  /^(?:(?:please|pls|lütfen|lutfen|hadi|jarvis|ok jarvis)[,\s]+)*(?:(?:come|join|hop in|get in)(?:\s+(?:to|into|in))?(?:\s+(?:the\s+)?(?:vc|voice|voice chat|voice channel|call))?|(?:vc(?:'?ye|ye|e)?|ses(?:e|li(?:ye)?|li sohbete|li kanala)?|voice(?:\s*chat)?(?:'?e|e)?|odaya|kanala)\s+(?:gel(?:ir\s*misin|sene)?|katıl(?:ır\s*mısın)?|gir(?:er\s*misin)?)|(?:gel(?:ir\s*misin|sene)?)\s+(?:vc(?:'?ye|ye|e)?|ses(?:e|li(?:ye)?|li sohbete)?|voice(?:\s*chat)?)|gel|sese gel|vc gel|ven(?:\s+al\s+(?:canal|voz|vc))?|vieni(?:\s+in\s+(?:vocale|vc))?)[?!.\s]*$/i;
+
+const LEAVE_VC_PATTERN =
+  /^(?:(?:please|pls|lütfen|lutfen|hadi|jarvis|ok jarvis)[,\s]+)*(?:(?:leave|disconnect|exit|get out)(?:\s+(?:the\s+)?(?:vc|voice|voice chat|voice channel|call))?|(?:vc(?:'?den|den)?|ses(?:ten|liden|li sohbetten)?|voice(?:\s*chat)?(?:'?ten|ten)?|odadan|kanaldan)\s+(?:çık(?:ar\s*mısın)?|cik(?:ar\s*misin)?|ayrıl(?:ır\s*mısın)?|git)|sesten çık|vc çık|sal(?:ir)?(?:\s+del\s+canal)?|esci(?:\s+dal\s+vocale)?)[?!.\s]*$/i;
+
+const STOP_AUDIO_PATTERN =
+  /^(?:(?:please|pls|lütfen|lutfen|hadi|jarvis|ok jarvis)[,\s]+)*(?:stop(?:\s+(?:talking|speaking|playing|music|audio))?|shut up|be quiet|quiet|sus|dur|durdur|müziği durdur|muzigi durdur|konuşmayı durdur|kapa)[?!.\s]*$/i;
+
+function looksTurkish(text: string): boolean {
+  return /[çğıöşüİ]|(?:gel|çık|cik|ses|dur|sus|lütfen|lutfen|müziği|muzigi|katıl|odaya|kanala|misin|mısın)/i.test(
+    text
+  );
+}
+
+async function tryHandleNaturalVoiceAction(
+  client: Client,
+  message: Message,
+  prompt: string
+): Promise<boolean> {
+  if (!message.guild) return false;
+  const tr = looksTurkish(prompt);
+
+  if (JOIN_VC_PATTERN.test(prompt)) {
+    const voiceChannel = message.member?.voice.channel;
+    if (!voiceChannel) {
+      await message.reply(
+        tr
+          ? "Önce bir ses kanalına katılın, hemen arkanızdan gelirim."
+          : "Join a voice channel first, and I shall follow immediately."
+      );
+      return true;
+    }
+
+    try {
+      await ensureVoiceConnection(client, voiceChannel);
+      await message.reply(
+        tr
+          ? `Elbette, **${voiceChannel.name}** kanalına katıldım.`
+          : `Right away. I have joined **${voiceChannel.name}**.`
+      );
+    } catch (err) {
+      console.error("[Text] Natural /join failed:", err);
+      await message.reply(
+        tr
+          ? "Ses kanalına bağlanırken bir sorun oluştu, lütfen tekrar deneyin."
+          : "I was unable to establish a voice connection. Please try again."
+      );
+    }
+    return true;
+  }
+
+  if (LEAVE_VC_PATTERN.test(prompt)) {
+    const left = leaveVoiceChannel(message.guild.id);
+    await message.reply(
+      left
+        ? tr
+          ? "Ses kanalından ayrıldım."
+          : "I have disconnected from the voice channel."
+        : tr
+          ? "Zaten herhangi bir ses kanalında değilim."
+          : "I am not currently in a voice channel."
+    );
+    return true;
+  }
+
+  if (STOP_AUDIO_PATTERN.test(prompt)) {
+    const stopped = stopPlayback(message.guild.id);
+    clearMusicQueue(message.guild.id);
+    if (stopped) {
+      await message.reply(
+        tr ? "Anlaşıldı, durdurdum." : "Understood. Playback stopped."
+      );
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+}
 
 export const resetCommand = new SlashCommandBuilder()
   .setName("reset")
@@ -130,6 +217,13 @@ export function registerTextHandlers(client: Client): void {
     if (!prompt) return;
 
     try {
+      const handledAction = await tryHandleNaturalVoiceAction(
+        client,
+        message,
+        prompt
+      );
+      if (handledAction) return;
+
       if ("sendTyping" in message.channel) {
         await message.channel.sendTyping();
       }
