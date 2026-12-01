@@ -1,27 +1,79 @@
 import { Readable } from "node:stream";
 
 const FRAME_BYTES = 3840; // 20ms of 48kHz stereo 16-bit LE PCM
-const FRAME_MS = 20;
+const FRAME_NS = 20_000_000n; // Exact 20ms in nanoseconds
 const DUCK_MULTIPLIER = 0.18;
 
 /**
- * Lightweight real-time 2-channel PCM mixer (music + voice overlay).
- * Automatically ducks music to ~18% volume while voice (TTS / greetings) plays,
- * then restores full music volume seamlessly without stopping or restarting tracks.
+ * Lightweight chunk-queue PCM buffer to avoid repeated Buffer.concat() allocations
+ * on every 20ms audio frame.
+ */
+class PcmQueue {
+  private chunks: Buffer[] = [];
+  private headOffset = 0;
+  private totalBytes = 0;
+
+  public get length(): number {
+    return this.totalBytes;
+  }
+
+  public push(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.totalBytes += chunk.length;
+  }
+
+  public clear(): void {
+    this.chunks = [];
+    this.headOffset = 0;
+    this.totalBytes = 0;
+  }
+
+  public consume(bytes: number): Buffer {
+    if (this.totalBytes === 0) return Buffer.alloc(0);
+    const toRead = Math.min(bytes, this.totalBytes);
+    const out = Buffer.allocUnsafe(toRead);
+    let written = 0;
+
+    while (written < toRead && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const available = head.length - this.headOffset;
+      const take = Math.min(available, toRead - written);
+      head.copy(out, written, this.headOffset, this.headOffset + take);
+      written += take;
+      this.headOffset += take;
+      this.totalBytes -= take;
+
+      if (this.headOffset >= head.length) {
+        this.chunks.shift();
+        this.headOffset = 0;
+      }
+    }
+
+    return out;
+  }
+}
+
+/**
+ * Drift-compensated real-time 2-channel PCM mixer (music + voice overlay).
+ * Uses process.hrtime.bigint() so Windows' 15.6ms timer granularity never causes
+ * frame underruns or choppy audio, and smoothly ducks music while voice plays.
  */
 export class AudioMixer extends Readable {
-  private musicBuffer: Buffer = Buffer.alloc(0);
-  private voiceBuffer: Buffer = Buffer.alloc(0);
+  private musicQueue = new PcmQueue();
+  private voiceQueue = new PcmQueue();
   private musicGain = 0.35;
   private currentDuck = 1.0;
   private musicPaused = false;
   private timer: NodeJS.Timeout | null = null;
+  private nextFrameTimeNs: bigint = 0n;
   private musicEnded = false;
   private onMusicDrain: (() => void) | null = null;
   private onVoiceDrain: (() => void) | null = null;
+  private destroyedMixer = false;
 
   constructor(initialMusicVolumePercent = 35) {
-    super({ highWaterMark: FRAME_BYTES * 8 });
+    super({ highWaterMark: FRAME_BYTES * 16 });
     this.setMusicVolume(initialMusicVolumePercent);
     this.startLoop();
   }
@@ -40,29 +92,26 @@ export class AudioMixer extends Readable {
   }
 
   public isVoiceActive(): boolean {
-    return this.voiceBuffer.length > 0;
+    return this.voiceQueue.length > 0;
   }
 
   public isMusicActive(): boolean {
-    return this.musicBuffer.length > 0 && !this.musicPaused;
+    return this.musicQueue.length > 0 && !this.musicPaused;
   }
 
   public getMusicBufferBytes(): number {
-    return this.musicBuffer.length;
+    return this.musicQueue.length;
   }
 
   public pushMusicPcm(chunk: Buffer): void {
     this.musicEnded = false;
-    this.musicBuffer =
-      this.musicBuffer.length === 0
-        ? chunk
-        : Buffer.concat([this.musicBuffer, chunk]);
+    this.musicQueue.push(chunk);
   }
 
   public markMusicStreamEnded(onDrained?: () => void): void {
     this.musicEnded = true;
     this.onMusicDrain = onDrained ?? null;
-    if (this.musicBuffer.length === 0 && this.onMusicDrain) {
+    if (this.musicQueue.length === 0 && this.onMusicDrain) {
       const cb = this.onMusicDrain;
       this.onMusicDrain = null;
       cb();
@@ -70,22 +119,19 @@ export class AudioMixer extends Readable {
   }
 
   public clearMusic(): void {
-    this.musicBuffer = Buffer.alloc(0);
+    this.musicQueue.clear();
     this.musicEnded = false;
     this.musicPaused = false;
     this.onMusicDrain = null;
   }
 
   public pushVoicePcm(chunk: Buffer): void {
-    this.voiceBuffer =
-      this.voiceBuffer.length === 0
-        ? chunk
-        : Buffer.concat([this.voiceBuffer, chunk]);
+    this.voiceQueue.push(chunk);
   }
 
   public setOnVoiceDrained(cb: (() => void) | null): void {
     this.onVoiceDrain = cb;
-    if (this.voiceBuffer.length === 0 && this.onVoiceDrain) {
+    if (this.voiceQueue.length === 0 && this.onVoiceDrain) {
       const fn = this.onVoiceDrain;
       this.onVoiceDrain = null;
       fn();
@@ -93,7 +139,7 @@ export class AudioMixer extends Readable {
   }
 
   public clearVoice(): void {
-    this.voiceBuffer = Buffer.alloc(0);
+    this.voiceQueue.clear();
     if (this.onVoiceDrain) {
       const fn = this.onVoiceDrain;
       this.onVoiceDrain = null;
@@ -102,6 +148,7 @@ export class AudioMixer extends Readable {
   }
 
   public destroyMixer(): void {
+    this.destroyedMixer = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -112,29 +159,44 @@ export class AudioMixer extends Readable {
   }
 
   private startLoop(): void {
+    // Pre-seed 2 frames ahead so Discord's AudioPlayer never starves on Windows
+    this.nextFrameTimeNs = process.hrtime.bigint() - FRAME_NS * 2n;
+
+    // Wake every 10ms and emit the exact number of 20ms frames elapsed (drift-free 50.00 FPS)
     this.timer = setInterval(() => {
-      this.emitMixedFrame();
-    }, FRAME_MS);
+      if (this.destroyedMixer) return;
+      const now = process.hrtime.bigint();
+      let emitted = 0;
+
+      // Cap burst at 5 frames (100ms) in case of a system sleep/pause
+      if (now - this.nextFrameTimeNs > FRAME_NS * 5n) {
+        this.nextFrameTimeNs = now - FRAME_NS * 2n;
+      }
+
+      while (this.nextFrameTimeNs <= now && emitted < 5) {
+        this.emitMixedFrame();
+        this.nextFrameTimeNs += FRAME_NS;
+        emitted += 1;
+      }
+    }, 10);
   }
 
   private emitMixedFrame(): void {
-    const hasVoice = this.voiceBuffer.length > 0;
-    const hasMusic = !this.musicPaused && this.musicBuffer.length > 0;
+    const hasVoice = this.voiceQueue.length > 0;
+    const hasMusic = !this.musicPaused && this.musicQueue.length > 0;
 
-    // Smooth ducking ramp (fast duck down, gentle release up)
     const targetDuck = hasVoice ? DUCK_MULTIPLIER : 1.0;
     this.currentDuck +=
       (targetDuck - this.currentDuck) * (hasVoice ? 0.35 : 0.12);
 
     if (!hasVoice && !hasMusic) {
-      // Push silent frame to keep AudioPlayer smoothly alive
       this.push(Buffer.alloc(FRAME_BYTES));
       return;
     }
 
     const out = Buffer.alloc(FRAME_BYTES);
-    const musicChunk = hasMusic ? this.consumeMusic(FRAME_BYTES) : null;
-    const voiceChunk = hasVoice ? this.consumeVoice(FRAME_BYTES) : null;
+    const musicChunk = hasMusic ? this.musicQueue.consume(FRAME_BYTES) : null;
+    const voiceChunk = hasVoice ? this.voiceQueue.consume(FRAME_BYTES) : null;
     const effectiveMusicGain = this.musicGain * this.currentDuck;
 
     for (let i = 0; i < FRAME_BYTES; i += 2) {
@@ -153,43 +215,21 @@ export class AudioMixer extends Readable {
 
     this.push(out);
 
-    if (this.musicEnded && this.musicBuffer.length === 0 && this.onMusicDrain) {
+    if (this.musicEnded && this.musicQueue.length === 0 && this.onMusicDrain) {
       const cb = this.onMusicDrain;
       this.onMusicDrain = null;
       this.musicEnded = false;
       cb();
     }
 
-    if (this.voiceBuffer.length === 0 && this.onVoiceDrain) {
+    if (this.voiceQueue.length === 0 && this.onVoiceDrain) {
       const cb = this.onVoiceDrain;
       this.onVoiceDrain = null;
       cb();
     }
   }
 
-  private consumeMusic(bytes: number): Buffer {
-    if (this.musicBuffer.length <= bytes) {
-      const out = this.musicBuffer;
-      this.musicBuffer = Buffer.alloc(0);
-      return out;
-    }
-    const out = this.musicBuffer.subarray(0, bytes);
-    this.musicBuffer = this.musicBuffer.subarray(bytes);
-    return out;
-  }
-
-  private consumeVoice(bytes: number): Buffer {
-    if (this.voiceBuffer.length <= bytes) {
-      const out = this.voiceBuffer;
-      this.voiceBuffer = Buffer.alloc(0);
-      return out;
-    }
-    const out = this.voiceBuffer.subarray(0, bytes);
-    this.voiceBuffer = this.voiceBuffer.subarray(bytes);
-    return out;
-  }
-
   public override _read(): void {
-    // Frames are pushed on a steady 20ms interval
+    // Driven by drift-compensated hrtime loop
   }
 }

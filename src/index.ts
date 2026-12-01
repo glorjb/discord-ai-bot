@@ -31,6 +31,11 @@ import {
   musicSlashCommands,
   registerMusicHandlers,
 } from "./music";
+import {
+  formatDurationCompact,
+  getGuildLeaderboard,
+  registerStatsTracker,
+} from "./storage/stats";
 import { registerTextHandlers, textSlashCommands } from "./text";
 import {
   ensureVoiceConnection,
@@ -93,6 +98,16 @@ const statusCommand = new SlashCommandBuilder()
   .setName("status")
   .setDescription("Show bot status, active AI providers, and voice/music state");
 
+const statsCommand = new SlashCommandBuilder()
+  .setName("stats")
+  .setDescription("Show VC time & music leaderboard (or stats for one member)")
+  .addUserOption((opt) =>
+    opt
+      .setName("user")
+      .setDescription("Optional member to inspect")
+      .setRequired(false)
+  );
+
 const memoryCommand = new SlashCommandBuilder()
   .setName("memory")
   .setDescription("Manage J.A.R.V.I.S. persistent server memory")
@@ -136,6 +151,7 @@ const allSlashCommands = [
   sayCommand,
   greetingsCommand,
   statusCommand,
+  statsCommand,
   memoryCommand,
   modCommand,
 ];
@@ -384,6 +400,69 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
+  if (interaction.commandName === "stats") {
+    if (!interaction.guildId) {
+      await interaction.reply({
+        content: "This command can only be used in a server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const targetUser = interaction.options.getUser("user");
+    const board = getGuildLeaderboard(interaction.guildId);
+
+    if (targetUser) {
+      const entry = board.find((b) => b.userId === targetUser.id);
+      const name = resolveMemberName(targetUser.id, targetUser.username);
+      const embed = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle(`Stats for ${name}`)
+        .addFields(
+          {
+            name: "Total VC Time",
+            value: formatDurationCompact(entry?.voiceSeconds ?? 0),
+            inline: true,
+          },
+          {
+            name: "Songs Played",
+            value: String(entry?.songsPlayed ?? 0),
+            inline: true,
+          },
+          {
+            name: "Chat Messages to J.A.R.V.I.S.",
+            value: String(entry?.messagesSent ?? 0),
+            inline: true,
+          }
+        );
+      await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    if (board.length === 0) {
+      await interaction.reply({
+        content: "No VC or music stats recorded yet — join a voice channel or play a song!",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const lines = board
+      .slice(0, 12)
+      .map(
+        (u, idx) =>
+          `**${idx + 1}. ${u.displayName}** — VC: \`${formatDurationCompact(u.voiceSeconds)}\` • Songs: \`${u.songsPlayed}\` • Chats: \`${u.messagesSent}\``
+      );
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle("Server VC & Music Leaderboard")
+      .setDescription(lines.join("\n"));
+
+    await interaction.reply({ embeds: [embed] });
+    return;
+  }
+
   if (interaction.commandName === "memory") {
     const sub = interaction.options.getSubcommand();
 
@@ -462,6 +541,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 setAiClient(client);
+registerStatsTracker(client);
 registerModHandlers(client);
 registerTextHandlers(client);
 registerMusicHandlers(client);

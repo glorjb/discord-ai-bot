@@ -28,6 +28,8 @@ import {
   setMusicPausedState,
   skipTrackNow,
 } from "../music";
+import { resolveMemberName } from "../config";
+import { getGuildLeaderboard } from "../storage/stats";
 import {
   ensureVoiceConnection,
   getGuildVolume,
@@ -271,10 +273,31 @@ export function startDashboardApi(client: Client): http.Server {
               name: c.name,
               type: c.isVoiceBased() ? "voice" : "text",
             }));
+          const voiceMembers: Array<{
+            id: string;
+            name: string;
+            channelId: string;
+            mute: boolean;
+            deaf: boolean;
+          }> = [];
+          for (const ch of guild.channels.cache.values()) {
+            if (!ch.isVoiceBased()) continue;
+            for (const m of ch.members.values()) {
+              if (m.user.bot) continue;
+              voiceMembers.push({
+                id: m.id,
+                name: resolveMemberName(m.id, m.displayName),
+                channelId: ch.id,
+                mute: Boolean(m.voice.mute),
+                deaf: Boolean(m.voice.deaf),
+              });
+            }
+          }
           sendJson(res, 200, {
             id: guild.id,
             name: guild.name,
             channels,
+            voiceMembers,
             voice: getVoiceSessionInfo(guildId),
             ttsVoice: getGuildVoice(guildId),
             availableVoices: AVAILABLE_TTS_VOICES,
@@ -283,6 +306,50 @@ export function startDashboardApi(client: Client): http.Server {
             greetings: isGreetingsEnabled(guildId),
             music: getMusicSnapshot(guildId),
           });
+          return;
+        }
+
+        if (method === "GET" && sub === "/stats") {
+          sendJson(res, 200, { leaderboard: getGuildLeaderboard(guildId) });
+          return;
+        }
+
+        if (method === "POST" && sub === "/mod") {
+          const body = await readJsonBody(req);
+          const action = String(body.action ?? "").toLowerCase();
+          const userId = String(body.userId ?? "");
+          if (!userId) {
+            sendJson(res, 400, { error: "Missing userId" });
+            return;
+          }
+          const member = await guild.members.fetch(userId).catch(() => null);
+          if (!member) {
+            sendJson(res, 404, { error: "Member not found" });
+            return;
+          }
+
+          if (action === "disconnect") {
+            await member.voice.disconnect("Disconnected via Dashboard");
+          } else if (action === "move") {
+            const channelId = String(body.channelId ?? "");
+            if (!channelId) {
+              sendJson(res, 400, { error: "Missing channelId for move" });
+              return;
+            }
+            await member.voice.setChannel(channelId, "Moved via Dashboard");
+          } else if (action === "mute" || action === "unmute") {
+            await member.voice.setMute(action === "mute");
+          } else if (action === "deafen" || action === "undeafen") {
+            await member.voice.setDeaf(action === "deafen");
+          } else if (action === "kick") {
+            const reason = String(body.reason ?? "Kicked via Dashboard");
+            await member.kick(reason);
+          } else {
+            sendJson(res, 400, { error: `Unsupported mod action "${action}"` });
+            return;
+          }
+
+          sendJson(res, 200, { ok: true, action, userId });
           return;
         }
 

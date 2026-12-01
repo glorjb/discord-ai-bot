@@ -21,6 +21,7 @@ import {
 import { tryHandleNaturalModCommand } from "../admin/mod";
 import { isBotAdmin, resolveMemberName } from "../config";
 import { clearMusicQueue } from "../music";
+import { recordMessageSent } from "../storage/stats";
 import {
   ensureVoiceConnection,
   leaveVoiceChannel,
@@ -270,9 +271,8 @@ function buildFeaturesEmbed(): EmbedBuilder {
       {
         name: "Music Player",
         value: [
-          "- `/play <query|url|playlist>` — 3-song picker, YouTube playlists (up to 50), or direct audio URLs",
-          "- `/skip` — Majority vote of undeafened VC members",
-          "- `/queue`, `/pause`, `/resume`, `/volume <1-100>`",
+          "- `/play <query|youtube|playlist|spotify>` — 3-song picker, YouTube & Spotify playlists, direct audio URLs",
+          "- `/skip` (undeafened VC majority vote), `/queue`, `/pause`, `/resume`, `/volume`, `/shuffle`, `/remove`, `/lyrics`, `/radio`",
           "- Interactive **Pause / Vote Skip / Loop / Stop** buttons",
           "- Hands-free voice commands: *OK JARVIS, play / skip / pause / resume / volume*",
         ].join("\n"),
@@ -284,13 +284,14 @@ function buildFeaturesEmbed(): EmbedBuilder {
           "- `/search <query>` — Live web search",
           "- `/imagine <prompt> [aspect]` — Free AI image generation",
           "- `/summarize [count]` — Summarize text channels (text only)",
+          "- `/stats [user]` — Server VC & music leaderboard (J.A.R.V.I.S. knows these stats too)",
           "- `/features`, `/status`, `/memory list`, `/persona` (view)",
         ].join("\n"),
       },
       {
         name: "Admin-Only Controls",
         value:
-          "`/say`, `/memory add|remove|clear`, `/persona <prompt>`, `/wakeword`, `/voice`, `/greetings`, `/reset`, plus built-in Control Panel API.",
+          "`/mod`, `/say`, `/memory add|remove|clear`, `/persona <prompt>`, `/wakeword`, `/voice`, `/greetings`, `/reset`, plus built-in Control Panel API.",
       }
     );
 }
@@ -338,11 +339,16 @@ export function registerTextHandlers(client: Client): void {
         await message.channel.sendTyping();
       }
 
+      if (message.guildId) {
+        recordMessageSent(message.guildId, message.author.id);
+      }
+
       const fallbackName =
         message.member?.displayName ?? message.author.username;
       const username = resolveMemberName(message.author.id, fallbackName);
       const reply = await generateReply(message.channelId, username, prompt, {
         images: images.length > 0 ? images : undefined,
+        guildId: message.guildId ?? undefined,
       });
 
       if (!reply) return;

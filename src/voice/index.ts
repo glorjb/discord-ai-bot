@@ -22,17 +22,21 @@ import ffmpegStatic from "ffmpeg-static";
 import prism from "prism-media";
 import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
+import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import { AudioMixer } from "./mixer";
-import { pcmToWav } from "./wav";
+import { pcm48kStereoTo16kMonoWav } from "./wav";
 
 const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
-const MIN_UTTERANCE_MS = 550;
-const SILENCE_DURATION_MS = 750;
-const MIN_SPEECH_RMS = 420;
+const MIN_UTTERANCE_MS = 450;
+const SILENCE_DURATION_MS = 850;
+const MIN_SPEECH_RMS = 320;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -41,12 +45,21 @@ const guildVolumes = new Map<string, number>();
 const guildGreetingsEnabled = new Map<string, boolean>();
 
 export function getGuildVolume(guildId: string): number {
-  return guildVolumes.get(guildId) ?? DEFAULT_MUSIC_VOLUME;
+  if (guildVolumes.has(guildId)) {
+    return guildVolumes.get(guildId)!;
+  }
+  const saved = getSavedGuildSettings(guildId).volume;
+  if (typeof saved === "number") {
+    guildVolumes.set(guildId, saved);
+    return saved;
+  }
+  return DEFAULT_MUSIC_VOLUME;
 }
 
 export function setGuildVolume(guildId: string, percent: number): number {
   const clamped = Math.max(1, Math.min(100, Math.round(percent)));
   guildVolumes.set(guildId, clamped);
+  updateSavedGuildSettings(guildId, { volume: clamped });
   const session = sessions.get(guildId);
   if (session) {
     session.mixer.setMusicVolume(clamped);
@@ -55,11 +68,20 @@ export function setGuildVolume(guildId: string, percent: number): number {
 }
 
 export function isGreetingsEnabled(guildId: string): boolean {
-  return guildGreetingsEnabled.get(guildId) ?? true;
+  if (guildGreetingsEnabled.has(guildId)) {
+    return guildGreetingsEnabled.get(guildId)!;
+  }
+  const saved = getSavedGuildSettings(guildId).greetings;
+  if (typeof saved === "boolean") {
+    guildGreetingsEnabled.set(guildId, saved);
+    return saved;
+  }
+  return true;
 }
 
 export function setGreetingsEnabled(guildId: string, enabled: boolean): void {
   guildGreetingsEnabled.set(guildId, enabled);
+  updateSavedGuildSettings(guildId, { greetings: enabled });
 }
 
 function computePcmRms(pcmBuffer: Buffer): number {
@@ -259,15 +281,21 @@ export async function playAudioBuffer(
       else resolve();
     };
 
+    const decodedVoiceChunks: Buffer[] = [];
+
     ffmpeg.stdout.on("data", (chunk: Buffer) => {
       if (session.voiceToken !== token) return;
-      session.mixer.pushVoicePcm(chunk);
+      decodedVoiceChunks.push(chunk);
     });
 
     ffmpeg.stdout.on("end", () => {
       if (session.voiceToken !== token) {
         finish();
         return;
+      }
+      // Push full decoded TTS PCM at once so speech never stutters mid-sentence
+      if (decodedVoiceChunks.length > 0) {
+        session.mixer.pushVoicePcm(Buffer.concat(decodedVoiceChunks));
       }
       session.mixer.setOnVoiceDrained(() => finish());
     });
@@ -526,7 +554,7 @@ function attachReceiver(
         channelId,
         userId,
         username,
-        wavBuffer: pcmToWav(pcmBuffer, SAMPLE_RATE, CHANNELS, 16),
+        wavBuffer: pcm48kStereoTo16kMonoWav(pcmBuffer),
         durationMs,
       };
 

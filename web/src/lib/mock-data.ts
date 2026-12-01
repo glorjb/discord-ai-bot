@@ -4,10 +4,35 @@ import type {
   BotStatus,
   GuildDetail,
   GuildSummary,
+  LeaderboardEntry,
   MemoryEntry,
   TtsVoiceOption,
   VoiceUtteranceEvent,
 } from "./types";
+
+export const INITIAL_DEMO_LEADERBOARD: LeaderboardEntry[] = [
+  {
+    userId: "675994735793537025",
+    displayName: "Arda",
+    voiceSeconds: 18420,
+    songsPlayed: 34,
+    messagesSent: 128,
+  },
+  {
+    userId: "1495913226750132224",
+    displayName: "Kaan",
+    voiceSeconds: 11280,
+    songsPlayed: 19,
+    messagesSent: 84,
+  },
+  {
+    userId: "998877665544332211",
+    displayName: "Ece",
+    voiceSeconds: 6540,
+    songsPlayed: 12,
+    messagesSent: 61,
+  },
+];
 
 export const DEMO_AVAILABLE_MODELS: AvailableAiModels = {
   gemini: [
@@ -131,6 +156,22 @@ export const INITIAL_DEMO_GUILD_DETAILS: Record<string, GuildDetail> = {
       { id: "220033004400550002", name: "Voice Lab", type: "voice" },
       { id: "220033004400550003", name: "Gaming Room", type: "voice" },
       { id: "220033004400550004", name: "AFK Studio", type: "voice" },
+    ],
+    voiceMembers: [
+      {
+        id: "675994735793537025",
+        name: "Arda",
+        channelId: "220033004400550002",
+        mute: false,
+        deaf: false,
+      },
+      {
+        id: "1495913226750132224",
+        name: "Kaan",
+        channelId: "220033004400550002",
+        mute: true,
+        deaf: false,
+      },
     ],
     voice: {
       connected: true,

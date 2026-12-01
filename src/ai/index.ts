@@ -7,7 +7,17 @@ import {
   setMusicPausedState,
   skipTrackNow,
 } from "../music";
-import { getGuildVolume, setGuildVolume, stopMusicPlayback } from "../voice";
+import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
+import { recordSongPlayed } from "../storage/stats";
+import {
+  getGuildVolume,
+  leaveVoiceChannel,
+  setGuildVolume,
+  stopMusicPlayback,
+} from "../voice";
 import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
@@ -112,12 +122,20 @@ export function getWakeWord(guildId: string): string | null {
   if (guildWakeWords.has(guildId)) {
     return guildWakeWords.get(guildId) ?? null;
   }
+  const saved = getSavedGuildSettings(guildId);
+  if ("wakeWord" in saved) {
+    const val = saved.wakeWord ?? null;
+    guildWakeWords.set(guildId, val);
+    return val;
+  }
   return getDefaultWakeWord();
 }
 
 export function setWakeWord(guildId: string, word: string | null): void {
   const cleaned = word?.trim() ?? "";
-  guildWakeWords.set(guildId, cleaned.length > 0 ? cleaned : null);
+  const val = cleaned.length > 0 ? cleaned : null;
+  guildWakeWords.set(guildId, val);
+  updateSavedGuildSettings(guildId, { wakeWord: val });
 }
 
 function escapeRegExp(str: string): string {
@@ -130,8 +148,8 @@ function buildWakeWordPattern(wakeWord: string): string {
     .split(/\s+/)
     .map((token) => {
       const lower = token.toLowerCase();
-      if (lower === "ok" || lower === "okay") {
-        return "(?:o\\.?k\\.?|okay)";
+      if (lower === "ok" || lower === "okay" || lower === "hey") {
+        return "(?:o\\.?k\\.?|okay|hey)";
       }
       return escapeRegExp(token);
     })
@@ -227,6 +245,19 @@ async function tryHandleVoiceMusicCommand(
         : "Playback is not paused.";
   }
 
+  // Leave voice channel hands-free ("sesten çık", "voice chatten çıkar mısın", "çık çık", "leave")
+  if (
+    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten|voice[^\s]*)\s+(?:çık|cik|ayrıl|ayril)(?:ar\s*mısın|ar\s*misin|sana)?|^(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
+      cleaned
+    )
+  ) {
+    endConversation(utterance.guildId, utterance.userId);
+    setTimeout(() => {
+      leaveVoiceChannel(utterance.guildId);
+    }, 1800);
+    return isTurkish ? "Elbette, hoşça kalın." : "Very well. Disconnecting now.";
+  }
+
   // Stop music
   if (
     /^(?:stop(?:\s+(?:the\s+)?music)?|müziği kapat|muzigi kapat|kapat)[.!?\s]*$/i.test(
@@ -266,6 +297,7 @@ async function tryHandleVoiceMusicCommand(
       utterance.username
     );
     if (result) {
+      recordSongPlayed(utterance.guildId, utterance.userId, 1);
       return isTurkish
         ? result.startedNow
           ? `Elbette, ${result.track.title} çalıyorum.`
@@ -341,6 +373,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
       musicReply ??
       (await generateReply(utterance.channelId, utterance.username, prompt, {
         fastVoice: true,
+        guildId: utterance.guildId,
       }));
     const llmMs = Math.round(performance.now() - llmStart);
 
