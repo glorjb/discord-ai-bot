@@ -229,14 +229,40 @@ export function DashboardShell({
     }
   }, [demoMode, selectedGuildId, demoGuildsMap]);
 
-  // Live bootstrap + SSE subscription
+  // Live bootstrap + reliable log polling + SSE subscription
   useEffect(() => {
     if (!user || demoMode) return;
 
+    const fetchLogsSnapshot = async () => {
+      try {
+        const res = await fetch("/api/bot/logs", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          logs?: BotLogEvent[];
+          utterances?: VoiceUtteranceEvent[];
+        };
+        if (Array.isArray(data.logs)) {
+          setLogs(data.logs);
+          setStreamConnected(true);
+        }
+        if (Array.isArray(data.utterances)) {
+          setUtterances(data.utterances);
+        }
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+
     void fetchLiveBootstrap();
-    const interval = setInterval(() => {
+    void fetchLogsSnapshot();
+
+    const bootstrapInterval = setInterval(() => {
       void fetchLiveBootstrap();
     }, 15_000);
+
+    const logsInterval = setInterval(() => {
+      void fetchLogsSnapshot();
+    }, 3_500);
 
     const es = new EventSource("/api/bot/events");
 
@@ -248,7 +274,7 @@ export function DashboardShell({
           utterances?: VoiceUtteranceEvent[];
         };
         if (payload.logs) setLogs(payload.logs);
-        if (payload.utterances) setUtterances(payload.utterances.reverse());
+        if (payload.utterances) setUtterances(payload.utterances);
       } catch {
         // ignore
       }
@@ -257,7 +283,11 @@ export function DashboardShell({
     es.addEventListener("bot:log", (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as BotLogEvent;
-        setLogs((prev) => [...prev.slice(-240), entry]);
+        setLogs((prev) =>
+          prev.some((item) => item.id === entry.id)
+            ? prev
+            : [...prev.slice(-240), entry]
+        );
       } catch {
         // ignore
       }
@@ -268,7 +298,11 @@ export function DashboardShell({
         const entry = JSON.parse(
           (ev as MessageEvent).data
         ) as VoiceUtteranceEvent;
-        setUtterances((prev) => [entry, ...prev.slice(0, 49)]);
+        setUtterances((prev) =>
+          prev.some((item) => item.id === entry.id)
+            ? prev
+            : [entry, ...prev.slice(0, 49)]
+        );
       } catch {
         // ignore
       }
@@ -296,11 +330,12 @@ export function DashboardShell({
     });
 
     es.onerror = () => {
-      setStreamConnected(false);
+      // Polling keeps logs alive even when serverless SSE closes
     };
 
     return () => {
-      clearInterval(interval);
+      clearInterval(bootstrapInterval);
+      clearInterval(logsInterval);
       es.close();
       setStreamConnected(false);
     };
