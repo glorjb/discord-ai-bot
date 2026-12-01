@@ -19,6 +19,10 @@ import {
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
+const PERSONA_ADMIN_IDS = new Set([
+  "675994735793537025",
+  "1495913226750132224",
+]);
 
 export const resetCommand = new SlashCommandBuilder()
   .setName("reset")
@@ -214,6 +218,14 @@ export function registerTextHandlers(client: Client): void {
         return;
       }
 
+      if (!PERSONA_ADMIN_IDS.has(interaction.user.id)) {
+        await interaction.reply({
+          content: "You don't have permission to edit the bot's persona.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
       if (["reset", "default", "off", "clear"].includes(prompt.toLowerCase())) {
         setChannelPersona(interaction.channelId, null);
         await interaction.reply(
@@ -228,9 +240,13 @@ export function registerTextHandlers(client: Client): void {
     }
 
     if (interaction.commandName === "summarize") {
-      if (!interaction.channel || !("messages" in interaction.channel)) {
+      if (
+        !interaction.channel ||
+        interaction.channel.isVoiceBased() ||
+        !("messages" in interaction.channel)
+      ) {
         await interaction.reply({
-          content: "Cannot fetch messages in this channel.",
+          content: "`/summarize` only works in text channels (not voice channels).",
           flags: MessageFlags.Ephemeral,
         });
         return;
