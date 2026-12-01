@@ -18,6 +18,7 @@ import {
   type ImageAspectRatio,
   type ImageAttachmentInput,
 } from "../ai";
+import { tryHandleNaturalModCommand } from "../admin/mod";
 import { isBotAdmin, resolveMemberName } from "../config";
 import { clearMusicQueue } from "../music";
 import {
@@ -319,6 +320,18 @@ export function registerTextHandlers(client: Client): void {
           prompt
         );
         if (handledAction) return;
+
+        if (message.guild) {
+          const modReply = await tryHandleNaturalModCommand(
+            message.guild,
+            message.author.id,
+            prompt
+          );
+          if (modReply) {
+            await message.reply(modReply);
+            return;
+          }
+        }
       }
 
       if ("sendTyping" in message.channel) {

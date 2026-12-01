@@ -8,6 +8,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
+import { modCommand, registerModHandlers } from "./admin/mod";
 import {
   AVAILABLE_TTS_VOICES,
   DEFAULT_WAKE_WORD,
@@ -18,6 +19,7 @@ import {
   handleVoiceUtterance,
   listMemories,
   removeMemory,
+  setAiClient,
   setGuildVoice,
   setWakeWord,
   synthesizeSpeech,
@@ -135,6 +137,7 @@ const allSlashCommands = [
   greetingsCommand,
   statusCommand,
   memoryCommand,
+  modCommand,
 ];
 
 function formatUptime(ms: number): string {
@@ -458,6 +461,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 });
 
+setAiClient(client);
+registerModHandlers(client);
 registerTextHandlers(client);
 registerMusicHandlers(client);
 

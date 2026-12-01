@@ -1,3 +1,5 @@
+import type { Client } from "discord.js";
+import { tryHandleNaturalModCommand } from "../admin/mod";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import {
   clearMusicQueue,
@@ -40,6 +42,11 @@ const CONVERSATION_WINDOW_MS = 20_000;
 
 const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
+let aiClientRef: Client | null = null;
+
+export function setAiClient(client: Client): void {
+  aiClientRef = client;
+}
 
 export interface VoiceEventPayload {
   guildId: string;
@@ -321,7 +328,12 @@ export const handleVoiceUtterance: SpeechHandler = async (
     }
 
     const llmStart = performance.now();
-    const musicReply = await tryHandleVoiceMusicCommand(utterance, prompt);
+    const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
+    const modReply = guild
+      ? await tryHandleNaturalModCommand(guild, utterance.userId, prompt)
+      : null;
+    const musicReply =
+      modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt));
     const reply =
       musicReply ??
       (await generateReply(utterance.channelId, utterance.username, prompt, {

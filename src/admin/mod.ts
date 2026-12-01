@@ -1,0 +1,505 @@
+import {
+  ChannelType,
+  Events,
+  GuildMember,
+  MessageFlags,
+  SlashCommandBuilder,
+  type Client,
+  type Guild,
+  type VoiceBasedChannel,
+} from "discord.js";
+import { KNOWN_MEMBERS, isBotAdmin, resolveMemberName } from "../config";
+
+function normalizeName(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/['’`´](?:i|ı|u|ü|yi|yı|yu|yü|e|a|ye|ya|den|dan|ten|tan)?\b/g, "")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ı/g, "i")
+    .replace(/İ/g, "i")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getKnownMemberAliases(): Array<{ userId: string; aliases: string[] }> {
+  return Object.entries(KNOWN_MEMBERS).map(([userId, label]) => {
+    const rawParts = label
+      .replace(/[()]/g, " ")
+      .split(/[\s/]+/)
+      .filter(Boolean);
+    const full = normalizeName(label);
+    const aliases = new Set<string>([full]);
+    for (const part of rawParts) {
+      const norm = normalizeName(part);
+      if (norm.length >= 2) aliases.add(norm);
+    }
+    return { userId, aliases: [...aliases] };
+  });
+}
+
+const KNOWN_ALIASES = getKnownMemberAliases();
+
+export async function findTargetMember(
+  guild: Guild,
+  query: string
+): Promise<GuildMember | null> {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct mention or snowflake ID
+  const idMatch = trimmed.match(/^<@!?(\d{17,20})>$|^(\d{17,20})$/);
+  if (idMatch) {
+    const userId = idMatch[1] ?? idMatch[2];
+    try {
+      return await guild.members.fetch(userId);
+    } catch {
+      return null;
+    }
+  }
+
+  const normQuery = normalizeName(trimmed);
+  if (!normQuery) return null;
+
+  // 2. Match against KNOWN_MEMBERS roster (handles Turkish suffixes like "Yiğit'i" or "Berke'yi")
+  for (const { userId, aliases } of KNOWN_ALIASES) {
+    for (const alias of aliases) {
+      if (
+        normQuery === alias ||
+        normQuery.startsWith(`${alias} `) ||
+        (alias.length >= 3 && normQuery.startsWith(alias) && normQuery.length <= alias.length + 3)
+      ) {
+        try {
+          return await guild.members.fetch(userId);
+        } catch {
+          // Member might not be in this guild
+        }
+      }
+    }
+  }
+
+  // 3. Fallback: search guild cache by displayName / username
+  const cached = guild.members.cache.find((m) => {
+    const d = normalizeName(m.displayName);
+    const u = normalizeName(m.user.username);
+    return d === normQuery || u === normQuery || d.includes(normQuery);
+  });
+  return cached ?? null;
+}
+
+export function findVoiceChannelByName(
+  guild: Guild,
+  query: string
+): VoiceBasedChannel | null {
+  const norm = normalizeName(query);
+  if (!norm) return null;
+  const channels = guild.channels.cache.filter(
+    (c): c is VoiceBasedChannel => c.isVoiceBased()
+  );
+  return (
+    channels.find((c) => normalizeName(c.name) === norm) ??
+    channels.find((c) => normalizeName(c.name).includes(norm)) ??
+    null
+  );
+}
+
+export const modCommand = new SlashCommandBuilder()
+  .setName("mod")
+  .setDescription("Admin-only voice & server moderation (admins only)")
+  .addSubcommand((sub) =>
+    sub
+      .setName("disconnect")
+      .setDescription("Disconnect a member from voice chat")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to disconnect").setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("move")
+      .setDescription("Move a member to another voice channel")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to move").setRequired(true)
+      )
+      .addChannelOption((opt) =>
+        opt
+          .setName("channel")
+          .setDescription("Destination voice channel")
+          .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice)
+          .setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("mute")
+      .setDescription("Server-mute a member in voice chat")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to mute").setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("unmute")
+      .setDescription("Server-unmute a member in voice chat")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to unmute").setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("deafen")
+      .setDescription("Server-deafen a member in voice chat")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to deafen").setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("undeafen")
+      .setDescription("Server-undeafen a member in voice chat")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to undeafen").setRequired(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("kick")
+      .setDescription("Kick a member from the Discord server")
+      .addUserOption((opt) =>
+        opt.setName("user").setDescription("Member to kick").setRequired(true)
+      )
+      .addStringOption((opt) =>
+        opt.setName("reason").setDescription("Optional reason").setRequired(false)
+      )
+  );
+
+function looksTurkish(text: string): boolean {
+  return /[çğıöşüİ]|(?:sesten|odadan|at|taşı|tasi|sustur|sağır|sagir|sunucudan|kanalına|kanalina|susturmayı|kaldır|kaldir)/i.test(
+    text
+  );
+}
+
+/**
+ * Natural-language admin moderation handler for both text chat and live voice.
+ * Strictly restricted to BOT_ADMIN_IDS. Returns a J.A.R.V.I.S. reply string if
+ * a moderation command was matched, or null to let normal chat/AI continue.
+ */
+export async function tryHandleNaturalModCommand(
+  guild: Guild,
+  actorUserId: string,
+  text: string
+): Promise<string | null> {
+  const cleaned = text.trim();
+  if (!cleaned) return null;
+
+  const tr = looksTurkish(cleaned);
+
+  // Detect intent + target
+  let action:
+    | "disconnect"
+    | "move"
+    | "mute"
+    | "unmute"
+    | "deafen"
+    | "undeafen"
+    | "kick"
+    | null = null;
+  let targetQuery = "";
+  let channelQuery = "";
+
+  // MOVE: "move X to Y" or "X'i Y'ye taşı"
+  const moveEn = cleaned.match(/^move\s+(.+?)\s+to\s+(.+?)[.!?\s]*$/i);
+  const moveTr = cleaned.match(
+    /^(.+?)\s+(.+?)\s+(?:kanalına|kanalina|odasına|odasina)?\s*(?:taşı|tasi|at)[.!?\s]*$/i
+  );
+
+  // DISCONNECT: "disconnect X" / "dc X" / "kick X from vc" / "X'i sesten at"
+  const dcEn = cleaned.match(
+    /^(?:disconnect|dc|kick)\s+(.+?)(?:\s+from\s+(?:vc|voice|voice chat|call))?[.!?\s]*$/i
+  );
+  const dcTr = cleaned.match(
+    /^(.+?)\s+(?:sesten|vc(?:'?den|den)?|sesliden|odadan)\s+(?:at|çıkar|cikar|kov)[.!?\s]*$/i
+  );
+
+  // KICK FROM SERVER: "kick X from server" / "sunucudan at X" / "X'i sunucudan at"
+  const kickServerEn = cleaned.match(
+    /^kick\s+(.+?)\s+from\s+(?:the\s+)?server[.!?\s]*$/i
+  );
+  const kickServerTr = cleaned.match(
+    /^(.+?)\s+(?:sunucudan|serverdan)\s+(?:at|kov)[.!?\s]*$/i
+  );
+
+  // MUTE / UNMUTE
+  const muteEn = cleaned.match(/^(unmute|mute)\s+(.+?)[.!?\s]*$/i);
+  const muteTr = cleaned.match(/^(.+?)\s+(?:sustur|mutele)[.!?\s]*$/i);
+  const unmuteTr = cleaned.match(
+    /^(.+?)\s+(?:susturmayı kaldır|susturmayi kaldir|mutesini aç|mutesini ac|sesini aç|sesini ac)[.!?\s]*$/i
+  );
+
+  // DEAFEN / UNDEAFEN
+  const deafEn = cleaned.match(/^(undeafen|deafen)\s+(.+?)[.!?\s]*$/i);
+  const deafTr = cleaned.match(/^(.+?)\s+(?:sağırlaştır|sagirlastir)[.!?\s]*$/i);
+
+  if (kickServerEn) {
+    action = "kick";
+    targetQuery = kickServerEn[1];
+  } else if (kickServerTr) {
+    action = "kick";
+    targetQuery = kickServerTr[1];
+  } else if (moveEn) {
+    action = "move";
+    targetQuery = moveEn[1];
+    channelQuery = moveEn[2];
+  } else if (dcTr) {
+    action = "disconnect";
+    targetQuery = dcTr[1];
+  } else if (moveTr && !dcTr) {
+    action = "move";
+    targetQuery = moveTr[1];
+    channelQuery = moveTr[2];
+  } else if (dcEn) {
+    action = cleaned.toLowerCase().startsWith("kick") && !/from\s+(?:vc|voice)/i.test(cleaned)
+      ? "kick"
+      : "disconnect";
+    targetQuery = dcEn[1];
+  } else if (unmuteTr) {
+    action = "unmute";
+    targetQuery = unmuteTr[1];
+  } else if (muteEn) {
+    action = muteEn[1].toLowerCase() === "unmute" ? "unmute" : "mute";
+    targetQuery = muteEn[2];
+  } else if (muteTr) {
+    action = "mute";
+    targetQuery = muteTr[1];
+  } else if (deafEn) {
+    action = deafEn[1].toLowerCase() === "undeafen" ? "undeafen" : "deafen";
+    targetQuery = deafEn[2];
+  } else if (deafTr) {
+    action = "deafen";
+    targetQuery = deafTr[1];
+  }
+
+  if (!action) return null;
+
+  if (!isBotAdmin(actorUserId)) {
+    return tr
+      ? "Üzgünüm, bu işlem için yetkiniz bulunmuyor."
+      : "I am afraid you do not have clearance for moderation commands.";
+  }
+
+  const target = await findTargetMember(guild, targetQuery);
+  if (!target) {
+    return tr
+      ? `"${targetQuery}" isimli üyeyi bulamadım.`
+      : `I could not locate a member matching "${targetQuery}".`;
+  }
+
+  if (target.id === guild.client.user?.id) {
+    return tr
+      ? "Kendime bu işlemi uygulayamam."
+      : "I would rather not perform that action on myself.";
+  }
+
+  const targetName = resolveMemberName(target.id, target.displayName);
+
+  try {
+    if (action === "disconnect") {
+      if (!target.voice.channel) {
+        return tr
+          ? `${targetName} şu an bir ses kanalında değil.`
+          : `${targetName} is not currently in a voice channel.`;
+      }
+      await target.voice.disconnect("Disconnected by J.A.R.V.I.S. admin");
+      return tr
+        ? `Anlaşıldı. ${targetName} ses kanalından çıkarıldı.`
+        : `Understood. ${targetName} has been disconnected from voice.`;
+    }
+
+    if (action === "move") {
+      if (!target.voice.channel) {
+        return tr
+          ? `${targetName} şu an bir ses kanalında değil.`
+          : `${targetName} is not currently in a voice channel.`;
+      }
+      const dest = findVoiceChannelByName(guild, channelQuery);
+      if (!dest) {
+        return tr
+          ? `"${channelQuery}" isimli bir ses kanalı bulamadım.`
+          : `I could not find a voice channel named "${channelQuery}".`;
+      }
+      await target.voice.setChannel(dest, "Moved by J.A.R.V.I.S. admin");
+      return tr
+        ? `Anlaşıldı. ${targetName}, ${dest.name} kanalına taşındı.`
+        : `Understood. ${targetName} has been moved to ${dest.name}.`;
+    }
+
+    if (action === "mute" || action === "unmute") {
+      if (!target.voice.channel) {
+        return tr
+          ? `${targetName} şu an bir ses kanalında değil.`
+          : `${targetName} is not currently in a voice channel.`;
+      }
+      await target.voice.setMute(action === "mute");
+      return action === "mute"
+        ? tr
+          ? `${targetName} seslide susturuldu.`
+          : `${targetName} has been server-muted.`
+        : tr
+          ? `${targetName} için susturma kaldırıldı.`
+          : `${targetName} has been unmuted.`;
+    }
+
+    if (action === "deafen" || action === "undeafen") {
+      if (!target.voice.channel) {
+        return tr
+          ? `${targetName} şu an bir ses kanalında değil.`
+          : `${targetName} is not currently in a voice channel.`;
+      }
+      await target.voice.setDeaf(action === "deafen");
+      return action === "deafen"
+        ? tr
+          ? `${targetName} sağırlaştırıldı.`
+          : `${targetName} has been server-deafened.`
+        : tr
+          ? `${targetName} için sağırlaştırma kaldırıldı.`
+          : `${targetName} has been undeafened.`;
+    }
+
+    if (action === "kick") {
+      await target.kick("Kicked by J.A.R.V.I.S. admin");
+      return tr
+        ? `Anlaşıldı. ${targetName} sunucudan atıldı.`
+        : `Understood. ${targetName} has been kicked from the server.`;
+    }
+  } catch (err) {
+    console.error(`[Mod] Action ${action} failed on ${targetName}:`, err);
+    return tr
+      ? `Bu işlemi gerçekleştirmek için Discord rol yetkim yetersiz (Move/Mute/Deafen/Kick Members yetkilerini kontrol edin).`
+      : `I lack the Discord role permissions to complete that action (check Move/Mute/Deafen/Kick Members permissions and role hierarchy).`;
+  }
+
+  return null;
+}
+
+export function registerModHandlers(client: Client): void {
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isChatInputCommand()) return;
+    if (interaction.commandName !== "mod") return;
+
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You do not have permission to use `/mod`.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!interaction.guild) {
+      await interaction.reply({
+        content: "This command can only be used in a server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const sub = interaction.options.getSubcommand();
+    const user = interaction.options.getUser("user", true);
+    let member: GuildMember;
+    try {
+      member = await interaction.guild.members.fetch(user.id);
+    } catch {
+      await interaction.reply({
+        content: "Could not find that member in this server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const targetName = resolveMemberName(member.id, member.displayName);
+
+    try {
+      if (sub === "disconnect") {
+        if (!member.voice.channel) {
+          await interaction.reply({
+            content: `${targetName} is not in a voice channel.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await member.voice.disconnect("Disconnected via /mod");
+        await interaction.reply(`Disconnected **${targetName}** from voice.`);
+        return;
+      }
+
+      if (sub === "move") {
+        const channel = interaction.options.getChannel("channel", true);
+        if (!member.voice.channel) {
+          await interaction.reply({
+            content: `${targetName} is not in a voice channel.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await member.voice.setChannel(channel.id, "Moved via /mod");
+        await interaction.reply(
+          `Moved **${targetName}** to **${channel.name}**.`
+        );
+        return;
+      }
+
+      if (sub === "mute" || sub === "unmute") {
+        if (!member.voice.channel) {
+          await interaction.reply({
+            content: `${targetName} is not in a voice channel.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await member.voice.setMute(sub === "mute");
+        await interaction.reply(
+          sub === "mute"
+            ? `Server-muted **${targetName}**.`
+            : `Unmuted **${targetName}**.`
+        );
+        return;
+      }
+
+      if (sub === "deafen" || sub === "undeafen") {
+        if (!member.voice.channel) {
+          await interaction.reply({
+            content: `${targetName} is not in a voice channel.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await member.voice.setDeaf(sub === "deafen");
+        await interaction.reply(
+          sub === "deafen"
+            ? `Server-deafened **${targetName}**.`
+            : `Undeafened **${targetName}**.`
+        );
+        return;
+      }
+
+      if (sub === "kick") {
+        const reason =
+          interaction.options.getString("reason") ?? "Kicked via /mod";
+        await member.kick(reason);
+        await interaction.reply(
+          `Kicked **${targetName}** from the server.`
+        );
+      }
+    } catch (err) {
+      console.error(`[Mod] /mod ${sub} error:`, err);
+      await interaction.reply({
+        content:
+          "Failed — make sure J.A.R.V.I.S.'s role is above the target and has Move/Mute/Deafen/Kick Members permissions.",
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+  });
+}
