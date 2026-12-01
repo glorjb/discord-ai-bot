@@ -613,6 +613,7 @@ export function playYouTubeStream(
     if (session.musicToken !== token) return;
     if (!receivedAudio) {
       receivedAudio = true;
+      session.connection.setSpeaking(true);
       console.log(`[Voice] Music PCM stream started in guild ${guildId}`);
     }
     session.mixer.pushMusicPcm(chunk);

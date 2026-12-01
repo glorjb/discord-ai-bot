@@ -1,7 +1,6 @@
 import { Readable } from "node:stream";
 
 const FRAME_BYTES = 3840; // 20ms of 48kHz stereo 16-bit LE PCM
-const FRAME_NS = 20_000_000n; // Exact 20ms in nanoseconds
 const DUCK_MULTIPLIER = 0.18;
 
 /**
@@ -55,9 +54,10 @@ class PcmQueue {
 }
 
 /**
- * Drift-compensated real-time 2-channel PCM mixer (music + voice overlay).
- * Uses process.hrtime.bigint() so Windows' 15.6ms timer granularity never causes
- * frame underruns or choppy audio, and smoothly ducks music while voice plays.
+ * Pull-based 2-channel PCM mixer (music + voice overlay).
+ * Driven directly by @discordjs/voice's exact 20ms AudioPlayer clock via _read(),
+ * so there is ZERO timer drift, ZERO buffer underruns, and ZERO mid-song cutoffs.
+ * Automatically ducks music to ~18% whenever voice (TTS / Gemini Live / greetings) plays.
  */
 export class AudioMixer extends Readable {
   private musicQueue = new PcmQueue();
@@ -65,17 +65,15 @@ export class AudioMixer extends Readable {
   private musicGain = 0.35;
   private currentDuck = 1.0;
   private musicPaused = false;
-  private timer: NodeJS.Timeout | null = null;
-  private nextFrameTimeNs: bigint = 0n;
   private musicEnded = false;
   private onMusicDrain: (() => void) | null = null;
   private onVoiceDrain: (() => void) | null = null;
   private destroyedMixer = false;
 
   constructor(initialMusicVolumePercent = 35) {
-    super({ highWaterMark: FRAME_BYTES * 16 });
+    // Small highWaterMark (4 frames = 80ms) keeps ducking & TTS latency crisp while never starving AudioPlayer
+    super({ highWaterMark: FRAME_BYTES * 4 });
     this.setMusicVolume(initialMusicVolumePercent);
-    this.startLoop();
   }
 
   public setMusicVolume(percent: number): void {
@@ -149,44 +147,12 @@ export class AudioMixer extends Readable {
 
   public destroyMixer(): void {
     this.destroyedMixer = true;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
     this.clearMusic();
     this.clearVoice();
     this.push(null);
   }
 
-  private startLoop(): void {
-    // Pre-seed 2 frames ahead so Discord's AudioPlayer never starves on Windows
-    this.nextFrameTimeNs = process.hrtime.bigint() - FRAME_NS * 2n;
-
-    // Wake every 10ms and emit the exact number of 20ms frames elapsed (drift-free 50.00 FPS)
-    this.timer = setInterval(() => {
-      if (this.destroyedMixer) return;
-      const now = process.hrtime.bigint();
-      let emitted = 0;
-
-      // Cap burst at 5 frames (100ms) in case of a system sleep/pause
-      if (now - this.nextFrameTimeNs > FRAME_NS * 5n) {
-        this.nextFrameTimeNs = now - FRAME_NS * 2n;
-      }
-
-      while (this.nextFrameTimeNs <= now && emitted < 5) {
-        this.emitMixedFrame();
-        this.nextFrameTimeNs += FRAME_NS;
-        emitted += 1;
-      }
-    }, 10);
-  }
-
-  private emitMixedFrame(): void {
-    // Prevent unbounded Node Readable buffer buildup if AudioPlayer ever stalls
-    if (this.readableLength > FRAME_BYTES * 25) {
-      return;
-    }
-
+  private buildMixedFrame(): Buffer {
     const hasVoice = this.voiceQueue.length > 0;
     const hasMusic = !this.musicPaused && this.musicQueue.length > 0;
 
@@ -195,8 +161,7 @@ export class AudioMixer extends Readable {
       (targetDuck - this.currentDuck) * (hasVoice ? 0.35 : 0.12);
 
     if (!hasVoice && !hasMusic) {
-      this.push(Buffer.alloc(FRAME_BYTES));
-      return;
+      return Buffer.alloc(FRAME_BYTES);
     }
 
     const out = Buffer.alloc(FRAME_BYTES);
@@ -218,23 +183,30 @@ export class AudioMixer extends Readable {
       out.writeInt16LE(mixed | 0, i);
     }
 
-    this.push(out);
-
     if (this.musicEnded && this.musicQueue.length === 0 && this.onMusicDrain) {
       const cb = this.onMusicDrain;
       this.onMusicDrain = null;
       this.musicEnded = false;
-      cb();
+      queueMicrotask(cb);
     }
 
     if (this.voiceQueue.length === 0 && this.onVoiceDrain) {
       const cb = this.onVoiceDrain;
       this.onVoiceDrain = null;
-      cb();
+      queueMicrotask(cb);
     }
+
+    return out;
   }
 
   public override _read(): void {
-    // Driven by drift-compensated hrtime loop
+    if (this.destroyedMixer) return;
+    // Push exact 20ms frames until Node's Readable highWaterMark is satisfied
+    while (!this.destroyedMixer) {
+      const frame = this.buildMixedFrame();
+      if (!this.push(frame)) {
+        break;
+      }
+    }
   }
 }
