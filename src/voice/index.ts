@@ -259,15 +259,21 @@ export async function playAudioBuffer(
       else resolve();
     };
 
+    const decodedVoiceChunks: Buffer[] = [];
+
     ffmpeg.stdout.on("data", (chunk: Buffer) => {
       if (session.voiceToken !== token) return;
-      session.mixer.pushVoicePcm(chunk);
+      decodedVoiceChunks.push(chunk);
     });
 
     ffmpeg.stdout.on("end", () => {
       if (session.voiceToken !== token) {
         finish();
         return;
+      }
+      // Push full decoded TTS PCM at once so speech never stutters mid-sentence
+      if (decodedVoiceChunks.length > 0) {
+        session.mixer.pushVoicePcm(Buffer.concat(decodedVoiceChunks));
       }
       session.mixer.setOnVoiceDrained(() => finish());
     });

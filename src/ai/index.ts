@@ -7,7 +7,12 @@ import {
   setMusicPausedState,
   skipTrackNow,
 } from "../music";
-import { getGuildVolume, setGuildVolume, stopMusicPlayback } from "../voice";
+import {
+  getGuildVolume,
+  leaveVoiceChannel,
+  setGuildVolume,
+  stopMusicPlayback,
+} from "../voice";
 import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
@@ -222,6 +227,19 @@ async function tryHandleVoiceMusicCommand(
       : isTurkish
         ? "Duraklatılmış bir müzik yok."
         : "Playback is not paused.";
+  }
+
+  // Leave voice channel hands-free ("sesten çık", "sesli/sessiz sohbetten çık", "çık çık", "leave")
+  if (
+    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten)\s+(?:çık|cik|ayrıl|ayril)|^(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
+      cleaned
+    )
+  ) {
+    endConversation(utterance.guildId, utterance.userId);
+    setTimeout(() => {
+      leaveVoiceChannel(utterance.guildId);
+    }, 1800);
+    return isTurkish ? "Elbette, hoşça kalın." : "Very well. Disconnecting now.";
   }
 
   // Stop music

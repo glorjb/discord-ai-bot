@@ -31,7 +31,7 @@ function detectVoiceForText(text: string): string {
   // Turkish-specific letters or common Turkish words
   if (
     /[çğıöşüİÇĞÖŞÜ]/.test(text) ||
-    /\b(?:merhaba|selam|nasılsın|nasilsin|teşekkür|tesekkur|elbette|anlaşıldı|anlasildi|hoş\s*geldin|hos\s*geldin|tamam|efendim|şarkı|sarki|müzik|muzik|başkenti|baskenti)\b/i.test(
+    /\b(?:merhaba|selam|nasilsin|tesekkur|elbette|anlasildi|hos\s*geldin|tamam|efendim|buyurun|sarki|muzik|baskenti|bir|ben|sen|siz|evet|hayir|lutfen|guzel|oldu|degil|yok|var|kanka|nasil)\b/i.test(
       text
     )
   ) {
