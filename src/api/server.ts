@@ -1,15 +1,18 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Client } from "discord.js";
 import {
+  AVAILABLE_AI_MODELS,
   AVAILABLE_TTS_VOICES,
   addMemory,
   clearChannelMemory,
+  getAiModelConfig,
   getChannelPersona,
   getGuildVoice,
   getWakeWord,
   listMemories,
   onVoiceUtteranceProcessed,
   removeMemory,
+  setAiModelConfig,
   setChannelPersona,
   setGuildVoice,
   setWakeWord,
@@ -145,7 +148,41 @@ export function startDashboardApi(client: Client): http.Server {
           imageProvider: (
             process.env.IMAGE_PROVIDER ?? "pollinations"
           ).toLowerCase(),
+          models: getAiModelConfig(),
+          availableModels: AVAILABLE_AI_MODELS,
           guildCount: client.guilds.cache.size,
+        });
+        return;
+      }
+
+      // Runtime AI providers & models configuration
+      if (method === "PATCH" && pathname === "/api/config/providers") {
+        const body = await readJsonBody(req);
+        if (body.llmProvider === "gemini" || body.llmProvider === "groq") {
+          process.env.LLM_PROVIDER = body.llmProvider;
+        }
+        if (
+          body.imageProvider === "pollinations" ||
+          body.imageProvider === "gemini"
+        ) {
+          process.env.IMAGE_PROVIDER = body.imageProvider;
+        }
+        const models = setAiModelConfig({
+          geminiModel:
+            typeof body.geminiModel === "string" ? body.geminiModel : undefined,
+          groqModel:
+            typeof body.groqModel === "string" ? body.groqModel : undefined,
+          groqVoiceModel:
+            typeof body.groqVoiceModel === "string"
+              ? body.groqVoiceModel
+              : undefined,
+        });
+        sendJson(res, 200, {
+          llmProvider: (process.env.LLM_PROVIDER ?? "gemini").toLowerCase(),
+          imageProvider: (
+            process.env.IMAGE_PROVIDER ?? "pollinations"
+          ).toLowerCase(),
+          models,
         });
         return;
       }

@@ -19,9 +19,50 @@ interface ChatMessage {
 }
 
 const MAX_HISTORY_MESSAGES = 15;
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
-const GROQ_VOICE_MODEL = process.env.GROQ_VOICE_MODEL || "openai/gpt-oss-20b";
+let geminiModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+let groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+let groqVoiceModel = process.env.GROQ_VOICE_MODEL || "openai/gpt-oss-20b";
+
+export const AVAILABLE_AI_MODELS = {
+  gemini: [
+    "gemini-3.8-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+  ],
+  groq: [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+  ],
+  groqVoice: [
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+  ],
+} as const;
+
+export function getAiModelConfig(): {
+  geminiModel: string;
+  groqModel: string;
+  groqVoiceModel: string;
+} {
+  return { geminiModel, groqModel, groqVoiceModel };
+}
+
+export function setAiModelConfig(next: {
+  geminiModel?: string;
+  groqModel?: string;
+  groqVoiceModel?: string;
+}): {
+  geminiModel: string;
+  groqModel: string;
+  groqVoiceModel: string;
+} {
+  if (next.geminiModel?.trim()) geminiModel = next.geminiModel.trim();
+  if (next.groqModel?.trim()) groqModel = next.groqModel.trim();
+  if (next.groqVoiceModel?.trim()) groqVoiceModel = next.groqVoiceModel.trim();
+  return getAiModelConfig();
+}
 
 const EMOJI_REGEX =
   /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]+/gu;
@@ -163,7 +204,7 @@ async function generateWithGemini(
   });
 
   const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
+    model: geminiModel,
     contents,
     config: {
       systemInstruction,
@@ -177,7 +218,7 @@ async function generateWithGemini(
 async function generateWithGroq(
   history: ChatMessage[],
   systemInstruction: string,
-  model = GROQ_MODEL,
+  model = groqModel,
   maxTokens?: number
 ): Promise<string> {
   const groq = getGroqClient();
@@ -212,7 +253,7 @@ async function runProvider(
       return await generateWithGroq(
         messages,
         systemInstruction,
-        GROQ_VOICE_MODEL,
+        groqVoiceModel,
         512
       );
     } catch (err) {
