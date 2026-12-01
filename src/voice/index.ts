@@ -225,6 +225,42 @@ export function resumePlayback(guildId: string): boolean {
 }
 
 /**
+ * Streams raw 48kHz stereo PCM directly into the voice overlay channel
+ * (used by Gemini Live native audio for instant zero-FFmpeg playback with music ducking).
+ */
+export function startLiveVoiceStream(guildId: string): {
+  pushPcm: (pcm48kStereo: Buffer) => void;
+  finish: () => Promise<void>;
+} | null {
+  const session = sessions.get(guildId);
+  if (!session) return null;
+
+  stopVoicePlayback(guildId);
+  const token = ++session.voiceToken;
+  session.isVoiceSpeaking = true;
+
+  return {
+    pushPcm: (pcm48kStereo: Buffer) => {
+      if (session.voiceToken !== token) return;
+      session.mixer.pushVoicePcm(pcm48kStereo);
+    },
+    finish: () =>
+      new Promise<void>((resolve) => {
+        if (session.voiceToken !== token) {
+          resolve();
+          return;
+        }
+        session.mixer.setOnVoiceDrained(() => {
+          if (session.voiceToken === token) {
+            session.isVoiceSpeaking = false;
+          }
+          resolve();
+        });
+      }),
+  };
+}
+
+/**
  * Plays a TTS / announcement MP3 buffer on the voice overlay channel.
  * Automatically ducks any playing music to ~18% without stopping it!
  */

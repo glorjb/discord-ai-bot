@@ -125,7 +125,8 @@ async function synthesizeWithOrpheus(
 
 async function synthesizeWithEdge(
   text: string,
-  voice: string
+  voice: string,
+  rate = "+10%"
 ): Promise<Buffer> {
   const tts = new MsEdgeTTS();
   try {
@@ -133,7 +134,7 @@ async function synthesizeWithEdge(
       voice,
       OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3
     );
-    const { audioStream } = tts.toStream(escapeXml(text));
+    const { audioStream } = tts.toStream(escapeXml(text), { rate });
 
     const chunks: Buffer[] = [];
     for await (const chunk of audioStream) {
@@ -161,19 +162,26 @@ export async function synthesizeSpeech(
     const orpheusVoice = configured.slice("orpheus:".length) || "daniel";
     const orpheusBuf = await synthesizeWithOrpheus(cleaned, orpheusVoice);
     if (orpheusBuf) return orpheusBuf;
-    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural");
+    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural", "+8%");
   }
 
-  // Auto mode: use Microsoft's Multilingual Neural voice so mixed Turkish/English
-  // sentences (e.g. Turkish + English song names) keep native pronunciation in both languages!
+  // Auto mode: native Turkish/Spanish/Italian voices at brisk natural tempo (zero English accent in Turkish!)
   if (configured.toLowerCase() === "auto") {
     const lang = detectLanguage(cleaned);
-    if (lang === "en") {
-      const orpheusBuf = await synthesizeWithOrpheus(cleaned, "daniel");
-      if (orpheusBuf) return orpheusBuf;
+    if (lang === "tr") {
+      return await synthesizeWithEdge(cleaned, "tr-TR-AhmetNeural", "+12%");
     }
-    return await synthesizeWithEdge(cleaned, "en-US-BrianMultilingualNeural");
+    if (lang === "es") {
+      return await synthesizeWithEdge(cleaned, "es-ES-AlvaroNeural", "+10%");
+    }
+    if (lang === "it") {
+      return await synthesizeWithEdge(cleaned, "it-IT-DiegoNeural", "+10%");
+    }
+
+    const orpheusBuf = await synthesizeWithOrpheus(cleaned, "daniel");
+    if (orpheusBuf) return orpheusBuf;
+    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural", "+8%");
   }
 
-  return await synthesizeWithEdge(cleaned, configured);
+  return await synthesizeWithEdge(cleaned, configured, "+8%");
 }

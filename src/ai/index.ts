@@ -15,9 +15,12 @@ import { recordSongPlayed } from "../storage/stats";
 import {
   getGuildVolume,
   leaveVoiceChannel,
+  onVoiceSessionCleanup,
   setGuildVolume,
+  startLiveVoiceStream,
   stopMusicPlayback,
 } from "../voice";
+import { closeLiveSession, streamLiveReply } from "./live";
 import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
@@ -51,14 +54,21 @@ export {
 } from "./memory";
 
 export const DEFAULT_WAKE_WORD = "OK JARVIS";
-const CONVERSATION_WINDOW_MS = 20_000;
+const CONVERSATION_WINDOW_MS = 10_000;
 
 const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
 let aiClientRef: Client | null = null;
 
+// Words that strongly signal the speaker is talking to a friend in VC, not J.A.R.V.I.S.
+const FRIEND_ADDRESS_PATTERN =
+  /\b(?:kanka|oğlum|oglum|moruk|kardeşim|kardesim|bro|dude|lan|abi|arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
+
 export function setAiClient(client: Client): void {
   aiClientRef = client;
+  onVoiceSessionCleanup((guildId) => {
+    closeLiveSession(guildId);
+  });
 }
 
 export interface VoiceEventPayload {
@@ -248,9 +258,9 @@ async function tryHandleVoiceMusicCommand(
         : "Playback is not paused.";
   }
 
-  // Leave voice channel hands-free ("sesten çık", "voice chatten çıkar mısın", "çık çık", "leave")
+  // Leave voice channel hands-free ("sesten çık", "voice chatten çık", "çık çık", "leave")
   if (
-    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten|voice[^\s]*)\s+(?:çık|cik|ayrıl|ayril)(?:ar\s*mısın|ar\s*misin|sana)?|^(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
+    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten|voice(?:\s*chat)?[^\s]*)\s+(?:çık|cik|ayrıl|ayril)(?:ar\s*mısın|ar\s*misin|sana)?|^(?:tamam[,\s]+)?(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
       cleaned
     )
   ) {
@@ -361,6 +371,23 @@ export const handleVoiceUtterance: SpeechHandler = async (
         }
       } else if (inWindow) {
         prompt = transcript;
+        // If the speaker starts talking to a friend in VC (without saying Jarvis), close window silently
+        const looksLikeMod =
+          /(?:sesten\s+at|sunucudan\s+at|sustur|sağırlaştır|taşı|disconnect|kick|move|mute|deafen)/i.test(
+            transcript
+          );
+        if (
+          !looksLikeMod &&
+          !/\bjarvis\b/i.test(transcript) &&
+          FRIEND_ADDRESS_PATTERN.test(transcript)
+        ) {
+          endConversation(utterance.guildId, utterance.userId);
+          console.log(
+            `[AI] Detected side conversation ("${transcript}") — staying silent`
+          );
+          return null;
+        }
+
         if (END_CONVERSATION_PATTERN.test(transcript)) {
           endConversation(utterance.guildId, utterance.userId);
         } else {
@@ -386,12 +413,75 @@ export const handleVoiceUtterance: SpeechHandler = async (
         : null;
       const musicReply =
         modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt));
-      reply =
-        musicReply ??
-        (await generateReply(utterance.channelId, utterance.username, prompt, {
-          fastVoice: true,
-          guildId: utterance.guildId,
-        }));
+
+      if (musicReply) {
+        reply = musicReply;
+      } else {
+        // Hybrid Mode: stream real-time native audio from Gemini Live when available!
+        const useLive =
+          Boolean(process.env.GEMINI_API_KEY) &&
+          (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+
+        if (useLive) {
+          const liveStream = startLiveVoiceStream(utterance.guildId);
+          if (liveStream) {
+            try {
+              const liveResult = await streamLiveReply(
+                utterance.guildId,
+                utterance.username,
+                prompt,
+                liveStream.pushPcm
+              );
+              await liveStream.finish();
+              const totalMs = Math.round(performance.now() - totalStart);
+              console.log(
+                `[AI] Gemini Live (first audio: ${liveResult.firstAudioMs}ms, turn: ${liveResult.totalMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
+              );
+
+              if (
+                activeWakeWord &&
+                hasActiveConversation(utterance.guildId, utterance.userId)
+              ) {
+                refreshConversation(utterance.guildId, utterance.userId);
+              }
+
+              for (const listener of voiceEventListeners) {
+                try {
+                  listener({
+                    guildId: utterance.guildId,
+                    username: utterance.username,
+                    transcript,
+                    reply: liveResult.transcript || "(Live Audio)",
+                    sttMs,
+                    llmMs: liveResult.firstAudioMs,
+                    ttsMs: Math.max(0, liveResult.totalMs - liveResult.firstAudioMs),
+                  });
+                } catch {
+                  // ignore
+                }
+              }
+
+              return null;
+            } catch (err) {
+              await liveStream.finish();
+              console.warn(
+                "[AI] Gemini Live failed, falling back to Groq + Edge TTS:",
+                (err as Error).message
+              );
+            }
+          }
+        }
+
+        reply = await generateReply(
+          utterance.channelId,
+          utterance.username,
+          prompt,
+          {
+            fastVoice: true,
+            guildId: utterance.guildId,
+          }
+        );
+      }
     }
     const llmMs = Math.round(performance.now() - llmStart);
 
