@@ -910,8 +910,14 @@ export function registerVoiceHandlers(
       }
     }
 
-    // Check if the bot's VC is now empty of humans
-    const humanCount = botChannel.members.filter((m) => !m.user.bot).size;
+    // Count humans via guild.voiceStates.cache (reliably populated by GuildVoiceStates intent)
+    const humanCount = newState.guild.voiceStates.cache.filter(
+      (vs) =>
+        vs.channelId === session.channelId &&
+        vs.id !== client.user?.id &&
+        !vs.member?.user.bot
+    ).size;
+
     if (humanCount === 0) {
       if (!session.emptyTimer) {
         console.log(
@@ -920,11 +926,13 @@ export function registerVoiceHandlers(
         session.emptyTimer = setTimeout(() => {
           const currentSession = sessions.get(guildId);
           if (!currentSession) return;
-          const ch = newState.guild.channels.cache.get(currentSession.channelId);
           const stillEmpty =
-            !ch ||
-            !ch.isVoiceBased() ||
-            ch.members.filter((m) => !m.user.bot).size === 0;
+            newState.guild.voiceStates.cache.filter(
+              (vs) =>
+                vs.channelId === currentSession.channelId &&
+                vs.id !== client.user?.id &&
+                !vs.member?.user.bot
+            ).size === 0;
           if (stillEmpty) {
             console.log(
               `[Voice] Auto-leaving empty voice channel in guild ${guildId}.`
