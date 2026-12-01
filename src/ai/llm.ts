@@ -8,7 +8,7 @@ interface ChatMessage {
 
 const MAX_HISTORY_MESSAGES = 15;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 
 const DEFAULT_SYSTEM_PROMPT = [
   "You are a helpful, friendly AI assistant in a Discord server.",
