@@ -53,17 +53,6 @@ function splitForDiscord(text: string): string[] {
 }
 
 export function registerTextHandlers(client: Client): void {
-  client.once(Events.ClientReady, async (readyClient) => {
-    try {
-      for (const command of textSlashCommands) {
-        await readyClient.application.commands.create(command);
-      }
-      console.log("[Text] Registered slash command: /reset");
-    } catch (err) {
-      console.error("[Text] Failed to register /reset slash command:", err);
-    }
-  });
-
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
     if (!client.user) return;

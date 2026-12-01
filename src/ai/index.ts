@@ -7,6 +7,44 @@ export { transcribeAudio } from "./stt";
 export { generateReply, clearChannelMemory } from "./llm";
 export { synthesizeSpeech } from "./tts";
 
+const guildWakeWords = new Map<string, string | null>();
+
+function getDefaultWakeWord(): string | null {
+  const envWord = process.env.WAKE_WORD?.trim();
+  return envWord && envWord.length > 0 ? envWord : null;
+}
+
+export function getWakeWord(guildId: string): string | null {
+  if (guildWakeWords.has(guildId)) {
+    return guildWakeWords.get(guildId) ?? null;
+  }
+  return getDefaultWakeWord();
+}
+
+export function setWakeWord(guildId: string, word: string | null): void {
+  const cleaned = word?.trim() ?? "";
+  guildWakeWords.set(guildId, cleaned.length > 0 ? cleaned : null);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchWakeWord(transcript: string, wakeWord: string): string | null {
+  const pattern = new RegExp(`\\b${escapeRegExp(wakeWord)}\\b`, "i");
+  if (!pattern.test(transcript)) {
+    return null;
+  }
+
+  // Strip a leading "hey <wakeWord>," if present, keeping the rest of the prompt
+  const leadingPattern = new RegExp(
+    `^(?:hey\\s+|ok\\s+|okay\\s+)?${escapeRegExp(wakeWord)}[,:!?.\\s]*`,
+    "i"
+  );
+  const stripped = transcript.replace(leadingPattern, "").trim();
+  return stripped.length > 0 ? stripped : transcript;
+}
+
 export const handleVoiceUtterance: SpeechHandler = async (
   utterance: VoiceUtterance
 ): Promise<Buffer | null> => {
@@ -28,11 +66,24 @@ export const handleVoiceUtterance: SpeechHandler = async (
       `[AI] STT (${sttMs}ms) ${utterance.username}: "${transcript}"`
     );
 
+    const activeWakeWord = getWakeWord(utterance.guildId);
+    let prompt = transcript;
+    if (activeWakeWord) {
+      const matched = matchWakeWord(transcript, activeWakeWord);
+      if (!matched) {
+        console.log(
+          `[AI] Wake word "${activeWakeWord}" not detected — ignoring utterance`
+        );
+        return null;
+      }
+      prompt = matched;
+    }
+
     const llmStart = performance.now();
     const reply = await generateReply(
       utterance.channelId,
       utterance.username,
-      transcript
+      prompt
     );
     const llmMs = Math.round(performance.now() - llmStart);
 

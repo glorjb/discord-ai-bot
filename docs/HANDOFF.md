@@ -1,62 +1,73 @@
-# Handoff — Phase 2 Complete (`feat/ai-and-text`)
+# Handoff — Step 5 Complete (`feat/wire-voice-ai`)
 
-**Branch:** `feat/ai-and-text` (based on `main` commit `af4af78`)
-**Owner:** Person A (`src/ai/` + `src/text/`)
+**Branch:** `feat/wire-voice-ai` (branched from `main` with `feat/ai-and-text` merged)
+**Status:** Full text + live DAVE voice AI loop wired and building cleanly (`npx tsc --noEmit` & `npm run build` pass).
 
 ## What Changed
 
-- **Phase 1 (committed on `main`):**
-  - Installed `@discordjs/opus` (verified `OpusEncoder` loads cleanly on Windows).
-  - Configured `tsconfig.json`, `package.json` scripts (`dev`, `build`, `start`), `.gitignore`, `.env.example`.
-  - Added collaboration docs (`AGENTS.md`, `CLAUDE.md`, `.agents/rules/project.md`, `docs/HANDOFF.md`).
-  - Scaffolded `src/types.ts`, `src/ai/`, `src/voice/`, `src/text/`, and `src/index.ts`.
-- **Phase 2 (on `feat/ai-and-text`):**
-  - `src/ai/stt.ts`: `transcribeAudio(wavBuffer: Buffer): Promise<string>` using Groq (`whisper-large-v3-turbo`), filtering out empty, punctuation-only, and non-speech tag transcripts.
-  - `src/ai/llm.ts`: `generateReply(channelId, username, message)` supporting Gemini (`gemini-2.5-flash`) and Groq (`llama-3.3-70b-versatile`) via `LLM_PROVIDER`, with rolling 15-message per-channel memory and conversational 1–3 sentence instructions. Also exports `clearChannelMemory(channelId)`.
-  - `src/ai/tts.ts`: `synthesizeSpeech(text: string): Promise<Buffer>` using `msedge-tts` (`en-US-AndrewNeural` by default, overrideable via `TTS_VOICE`), returning an MP3 `Buffer` (`AUDIO_24KHZ_48KBITRATE_MONO_MP3`).
-  - `src/ai/index.ts`: `handleVoiceUtterance(utterance: VoiceUtterance): Promise<Buffer | null>` running `STT -> LLM -> TTS` with per-stage millisecond timing logs.
-  - `src/text/index.ts`: `registerTextHandlers(client)` replying on bot `@mention` or in `#bot-test` (ignoring bots), plus a `/reset` slash command (auto-registered on `ClientReady`) to clear per-channel memory.
-  - `src/index.ts`: Wired `registerTextHandlers(client)` and `registerVoiceHandlers(client, handleVoiceUtterance)`.
+- **DAVE Voice Engine (`src/voice/`):**
+  - `src/voice/wav.ts`: `pcmToWav()` wraps 48kHz 16-bit stereo PCM in a standard 44-byte RIFF WAV header for Groq Whisper STT.
+  - `src/voice/index.ts`:
+    - Joins voice channels with `selfDeaf: false` and `@snazzah/davey` DAVE E2EE support.
+    - Subscribes to user speech (`EndBehaviorType.AfterSilence`, 900ms), decodes Opus via `prism-media` + `@discordjs/opus`, filters out `< 300ms` blips, and emits `VoiceUtterance` to the speech handler.
+    - `playAudioBuffer(guildId, mp3Buffer)`: transcodes MP3 buffers to 48kHz stereo PCM via `ffmpeg-static` and plays them through `@discordjs/voice`'s `AudioPlayer`.
+    - `isBotSpeaking(guildId)` & `stopPlayback(guildId)`: prevents self-looping by ignoring incoming audio while the bot is speaking and lets `/stop` interrupt playback immediately.
+    - Exports `voiceSlashCommands` (`/join`, `/leave`, `/stop`).
+- **Wake-Word Safeguard (`src/ai/index.ts`, `src/index.ts`, `.env.example`):**
+  - Optional `WAKE_WORD` environment variable (default empty / off for easy testing) and per-guild runtime `/wakeword` command (`word` option to set a word or `"off"` to disable; omit to toggle).
+  - When enabled, `handleVoiceUtterance` checks the Whisper transcript for the wake word before calling the LLM or TTS.
+- **Unified Entrypoint & Slash Commands (`src/index.ts`, `src/text/index.ts`):**
+  - Wired `registerVoiceHandlers` -> `handleVoiceUtterance` -> `playAudioBuffer` with `isBotSpeaking` guards.
+  - Registers all five slash commands (`/join`, `/leave`, `/stop`, `/reset`, `/wakeword`) atomically on `ClientReady`.
 
-## Exports Available for Step 5 (Person B — Voice Pipeline)
+## Final Setup
 
-### Shared Types (`src/types.ts`)
-- `VoiceUtterance`: `{ guildId: string; channelId: string; userId: string; username: string; wavBuffer: Buffer; durationMs: number }`
-- `SpeechHandler`: `(utterance: VoiceUtterance) => Promise<Buffer | null>`
-
-### AI Pipeline (`src/ai/index.ts`)
-- `handleVoiceUtterance: SpeechHandler` — already passed into `registerVoiceHandlers(client, handleVoiceUtterance)` in `src/index.ts`. Takes a `VoiceUtterance` (WAV buffer), runs STT -> LLM -> TTS, and returns an MP3 `Buffer` to play back (or `null` if silence/noise).
-- `transcribeAudio(wavBuffer: Buffer): Promise<string>`
-- `generateReply(channelId: string, username: string, message: string): Promise<string>`
-- `clearChannelMemory(channelId: string): void`
-- `synthesizeSpeech(text: string): Promise<Buffer>`
-
-### Voice Hook (`src/voice/index.ts`)
-- `registerVoiceHandlers(client: Client, onSpeech: SpeechHandler): void` — currently a stub. Implement `/join` and `/leave` (or voice connection management) here, using `@snazzah/davey` (DAVE E2EE) and `joinVoiceChannel({ ..., selfDeaf: false })`, then invoke `await onSpeech(utterance)` when a user finishes speaking and play back the returned MP3 `Buffer` via `AudioPlayer`.
-
-## How to Test Text Chat
-
-1. Copy `.env.example` to `.env` and fill in:
-   - `DISCORD_TOKEN`
-   - `DISCORD_CLIENT_ID`
-   - `GEMINI_API_KEY` (if `LLM_PROVIDER=gemini`) and/or `GROQ_API_KEY` (if `LLM_PROVIDER=groq` or for voice STT)
-2. Ensure **Message Content Intent** is enabled in the Discord Developer Portal for your bot.
-3. Run typecheck / build:
+1. Copy `.env.example` to `.env` and fill in your credentials:
+   ```env
+   DISCORD_TOKEN=...
+   DISCORD_CLIENT_ID=...
+   GROQ_API_KEY=...
+   GEMINI_API_KEY=...
+   LLM_PROVIDER=gemini
+   TTS_VOICE=en-US-AndrewNeural
+   WAKE_WORD=
+   ```
+2. In the **Discord Developer Portal** for your application:
+   - Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**.
+   - Invite the bot with scopes `bot` and `applications.commands` and permissions: **View Channels**, **Send Messages**, **Read Message History**, **Connect**, and **Speak**.
+3. Verify compilation:
    ```bash
    npx tsc --noEmit
    npm run build
    ```
-4. Start the bot in dev mode:
+4. Start the bot:
    ```bash
    npm run dev
    ```
-5. In your Discord server:
-   - Mention `@YourBot hello` in any channel the bot can read, or send a message in `#bot-test`.
-   - Ask a follow-up question to verify 15-message per-channel memory works.
-   - Run `/reset` to clear memory for the current channel and confirm the bot forgets prior context.
-   - Optionally switch `LLM_PROVIDER=groq` in `.env` and restart to test Groq (`llama-3.3-70b-versatile`).
+   Confirm the console logs:
+   - `Logged in as <BotTag>`
+   - `[Bot] Registered slash commands: /join, /leave, /stop, /reset, /wakeword`
+
+## Live Voice Channel & Text Testing
+
+### Text Chat
+1. Mention `@YourBot hello` in any channel or type in `#bot-test`.
+2. Ask a follow-up question to confirm 15-message per-channel memory works.
+3. Run `/reset` to clear memory for the current channel.
+
+### Live Voice Chat (DAVE E2EE)
+1. Join a voice channel in your Discord server and run `/join`.
+   - The bot should join undeafened (`selfDeaf: false`) with DAVE E2EE active.
+2. Speak a short sentence and pause (~1 second).
+   - Check the terminal for `[AI] STT (...)`, `[AI] LLM (...)`, and `[AI] TTS (...) | Total: ...ms`.
+   - The bot should speak its reply back in the voice channel without triggering itself.
+3. Test safeguards:
+   - While the bot is speaking, run `/stop` to interrupt playback immediately.
+   - Run `/wakeword word:jarvis` (or `/wakeword` to toggle using the bot's name). Speak without saying the wake word — console should log `Wake word "..." not detected — ignoring utterance`. Then say `"Hey Jarvis, tell me a quick joke"` and confirm it replies.
+   - Run `/wakeword word:off` to turn wake word back off.
+4. Run `/leave` to disconnect cleanly from the voice channel.
 
 ## Next Steps
 
-- Review and push `main` and `feat/ai-and-text` when ready.
-- **Step 5 (Person B):** Branch `feat/voice` from `main` (or after merging `feat/ai-and-text`) and implement `src/voice/index.ts` against `SpeechHandler` and `VoiceUtterance`.
+- Review `git log` and `git diff main..feat/wire-voice-ai`.
+- Merge `feat/wire-voice-ai` into `main` and push to your remote repository once verified in a live voice channel.
