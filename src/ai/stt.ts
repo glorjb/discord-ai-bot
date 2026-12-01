@@ -92,7 +92,9 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
   const language = process.env.STT_LANGUAGE?.trim() || undefined;
-  const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
+  const wakeHint = process.env.WAKE_WORD?.trim()
+    ? `${process.env.WAKE_WORD.trim()}, Hey Jarvis`
+    : "OK JARVIS, Hey Jarvis";
 
   const response = (await groq.audio.transcriptions.create({
     file,
