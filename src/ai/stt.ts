@@ -1,4 +1,45 @@
 import Groq, { toFile } from "groq-sdk";
+import {
+  getSavedGuildSettings,
+  updateSavedGuildSettings,
+} from "../storage/settings";
+
+export const AVAILABLE_STT_LANGUAGES = [
+  { name: "Turkish + English Hybrid (Recommended)", value: "tr" },
+  { name: "Auto (EN / TR / ES / IT)", value: "auto" },
+  { name: "English Only (en)", value: "en" },
+  { name: "Spanish (es)", value: "es" },
+  { name: "Italian (it)", value: "it" },
+] as const;
+
+const guildSttLanguages = new Map<string, string | null>();
+
+export function getGuildSttLanguage(guildId?: string): string | null {
+  if (guildId) {
+    if (guildSttLanguages.has(guildId)) {
+      return guildSttLanguages.get(guildId) ?? null;
+    }
+    const saved = getSavedGuildSettings(guildId);
+    if ("sttLanguage" in saved) {
+      const val = saved.sttLanguage || null;
+      guildSttLanguages.set(guildId, val);
+      return val;
+    }
+  }
+  const envLang = process.env.STT_LANGUAGE?.trim().toLowerCase();
+  return envLang && envLang !== "auto" ? envLang : null;
+}
+
+export function setGuildSttLanguage(
+  guildId: string,
+  lang: string | null
+): string | null {
+  const cleaned = lang?.trim().toLowerCase() ?? "";
+  const val = !cleaned || cleaned === "auto" ? null : cleaned;
+  guildSttLanguages.set(guildId, val);
+  updateSavedGuildSettings(guildId, { sttLanguage: val });
+  return val;
+}
 
 let groqClient: Groq | null = null;
 
@@ -83,7 +124,10 @@ interface VerboseTranscription {
   segments?: VerboseSegment[];
 }
 
-export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
+export async function transcribeAudio(
+  wavBuffer: Buffer,
+  guildId?: string
+): Promise<string> {
   if (!wavBuffer || wavBuffer.length === 0) {
     return "";
   }
@@ -91,7 +135,7 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
   const groq = getGroqClient();
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
-  const language = process.env.STT_LANGUAGE?.trim() || undefined;
+  const language = getGuildSttLanguage(guildId) || undefined;
   const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
   const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
 

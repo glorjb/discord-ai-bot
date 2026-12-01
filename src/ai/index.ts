@@ -25,7 +25,12 @@ import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
 
-export { transcribeAudio } from "./stt";
+export {
+  transcribeAudio,
+  AVAILABLE_STT_LANGUAGES,
+  getGuildSttLanguage,
+  setGuildSttLanguage,
+} from "./stt";
 export {
   AVAILABLE_AI_MODELS,
   generateReply,
@@ -304,13 +309,43 @@ async function tryHandleVoiceMusicCommand(
         : "Nothing is currently playing.";
   }
 
+  // Random / generic music request ("bana bir müzik açar mısın rastgele", "güzel bir şarkı çal", "play something")
+  if (
+    /(?:(?:rastgele|güzel|guzel|herhangi)\s+(?:bir\s+)?(?:müzik|muzik|şarkı|sarki)|(?:bana\s+)?bir\s+(?:müzik|muzik|şarkı|sarki)\s+(?:çal|cal|aç|ac)|play\s+(?:a\s+)?(?:random\s+)?(?:song|music|something))/i.test(
+      cleaned
+    )
+  ) {
+    const randomPicks = [
+      "The Weeknd Blinding Lights",
+      "Daft Punk Instant Crush",
+      "Kanye West Flashing Lights",
+      "Tame Impala The Less I Know The Better",
+      "Arctic Monkeys Do I Wanna Know",
+      "Mor ve Ötesi Bir Derdim Var",
+      "Duman Senden Daha Güzel",
+      "Manga Bir Kadın Çizeceksin",
+    ];
+    const pick = randomPicks[Math.floor(Math.random() * randomPicks.length)];
+    const result = await playTrackByQuery(
+      utterance.guildId,
+      pick,
+      utterance.username
+    );
+    if (result) {
+      recordSongPlayed(utterance.guildId, utterance.userId, 1);
+      return isTurkish
+        ? `Elbette, sizin için ${result.track.title} çalıyorum.`
+        : `Right away. Playing ${result.track.title}.`;
+    }
+  }
+
   // Play: "play <song>" or "<song> çal" / "<song> aç"
   const playEnMatch = cleaned.match(/^play\s+(?:me\s+)?(?:a\s+)?(.+)$/i);
   const playTrMatch = cleaned.match(
-    /^(?:bana\s+)?(?:bir\s+)?(.+?)\s+(?:şarkısı|sarkisi|şarkısını|sarkisini|müziği|muzigi)?\s*(?:çal|cal|aç|ac)(?:ar\s*mısın|ar\s*misin|sana)?[.!?\s]*$/i
+    /^(?:(?:hah|hadi|lütfen|lutfen|tamam)[,\s]+)*(?:bana\s+)?(?:bir\s+)?(.+?)\s+(?:şarkısı|sarkisi|şarkısını|sarkisini|müziği|muzigi|müzik|muzik)?\s*(?:çal|cal|aç|ac)(?:ar\s*mısın|ar\s*misin|sana)?(?:\s+(?:rastgele|lütfen|lutfen))?[.!?\s]*$/i
   );
   const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])
-    ?.replace(/\b(?:şarkısı|sarkisi|şarkısını|sarkisini|song|track)\b/gi, "")
+    ?.replace(/\b(?:şarkısı|sarkisi|şarkısını|sarkisini|müzik|muzik|rastgele|güzel|guzel|song|track)\b/gi, "")
     .trim();
 
   if (songQuery && songQuery.length >= 2) {
@@ -344,7 +379,10 @@ export const handleVoiceUtterance: SpeechHandler = async (
 
   try {
     const sttStart = performance.now();
-    const transcript = await transcribeAudio(utterance.wavBuffer);
+    const transcript = await transcribeAudio(
+      utterance.wavBuffer,
+      utterance.guildId
+    );
     const sttMs = Math.round(performance.now() - sttStart);
 
     if (!transcript) {
@@ -408,76 +446,83 @@ export const handleVoiceUtterance: SpeechHandler = async (
     }
 
     const llmStart = performance.now();
-    let reply: string;
-    if (wakeWordOnly) {
-      const shortName = utterance.username.split(" (")[0].trim();
-      reply = `Yes, ${shortName}?`;
-    } else {
-      const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
-      const modReply = guild
+    let reply = "";
+
+    const useLive =
+      Boolean(process.env.GEMINI_API_KEY) &&
+      (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+
+    const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
+    const modReply =
+      !wakeWordOnly && guild
         ? await tryHandleNaturalModCommand(guild, utterance.userId, prompt)
         : null;
-      const musicReply =
-        modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt));
+    const musicReply =
+      !wakeWordOnly
+        ? (modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt)))
+        : null;
 
-      if (musicReply) {
-        reply = musicReply;
-      } else {
-        // Hybrid Mode: stream real-time native audio from Gemini Live when available!
-        const useLive =
-          Boolean(process.env.GEMINI_API_KEY) &&
-          (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+    if (musicReply) {
+      reply = musicReply;
+    } else if (useLive) {
+      // Use Gemini Live (same Charon voice!) for BOTH wake-word ack AND conversation replies
+      const livePrompt = wakeWordOnly
+        ? `The user just called your name ("${transcript}"). Reply with a very brief 2-4 word acknowledgment like "Yes, ${utterance.username.split(" (")[0].trim()}?"`
+        : prompt;
+      const liveStream = startLiveVoiceStream(utterance.guildId);
+      if (liveStream) {
+        try {
+          const liveResult = await streamLiveReply(
+            utterance.guildId,
+            utterance.username,
+            livePrompt,
+            liveStream.pushPcm
+          );
+          await liveStream.finish();
+          const totalMs = Math.round(performance.now() - totalStart);
+          console.log(
+            `[AI] Gemini Live (first audio: ${liveResult.firstAudioMs}ms, turn: ${liveResult.totalMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
+          );
 
-        if (useLive) {
-          const liveStream = startLiveVoiceStream(utterance.guildId);
-          if (liveStream) {
+          if (
+            activeWakeWord &&
+            hasActiveConversation(utterance.guildId, utterance.userId)
+          ) {
+            refreshConversation(utterance.guildId, utterance.userId);
+          }
+
+          for (const listener of voiceEventListeners) {
             try {
-              const liveResult = await streamLiveReply(
-                utterance.guildId,
-                utterance.username,
-                prompt,
-                liveStream.pushPcm
-              );
-              await liveStream.finish();
-              const totalMs = Math.round(performance.now() - totalStart);
-              console.log(
-                `[AI] Gemini Live (first audio: ${liveResult.firstAudioMs}ms, turn: ${liveResult.totalMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
-              );
-
-              if (
-                activeWakeWord &&
-                hasActiveConversation(utterance.guildId, utterance.userId)
-              ) {
-                refreshConversation(utterance.guildId, utterance.userId);
-              }
-
-              for (const listener of voiceEventListeners) {
-                try {
-                  listener({
-                    guildId: utterance.guildId,
-                    username: utterance.username,
-                    transcript,
-                    reply: liveResult.transcript || "(Live Audio)",
-                    sttMs,
-                    llmMs: liveResult.firstAudioMs,
-                    ttsMs: Math.max(0, liveResult.totalMs - liveResult.firstAudioMs),
-                  });
-                } catch {
-                  // ignore
-                }
-              }
-
-              return null;
-            } catch (err) {
-              await liveStream.finish();
-              console.warn(
-                "[AI] Gemini Live failed, falling back to Groq + Edge TTS:",
-                (err as Error).message
-              );
+              listener({
+                guildId: utterance.guildId,
+                username: utterance.username,
+                transcript,
+                reply: liveResult.transcript || "(Live Audio)",
+                sttMs,
+                llmMs: liveResult.firstAudioMs,
+                ttsMs: Math.max(0, liveResult.totalMs - liveResult.firstAudioMs),
+              });
+            } catch {
+              // ignore
             }
           }
-        }
 
+          return null;
+        } catch (err) {
+          await liveStream.finish();
+          console.warn(
+            "[AI] Gemini Live failed, falling back to Groq + Edge TTS:",
+            (err as Error).message
+          );
+        }
+      }
+    }
+
+    if (!reply) {
+      if (wakeWordOnly) {
+        const shortName = utterance.username.split(" (")[0].trim();
+        reply = `Yes, ${shortName}?`;
+      } else {
         reply = await generateReply(
           utterance.channelId,
           utterance.username,

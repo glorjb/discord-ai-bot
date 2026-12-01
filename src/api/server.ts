@@ -2,11 +2,13 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Client } from "discord.js";
 import {
   AVAILABLE_AI_MODELS,
+  AVAILABLE_STT_LANGUAGES,
   AVAILABLE_TTS_VOICES,
   addMemory,
   clearChannelMemory,
   getAiModelConfig,
   getChannelPersona,
+  getGuildSttLanguage,
   getGuildVoice,
   getWakeWord,
   listMemories,
@@ -14,6 +16,7 @@ import {
   removeMemory,
   setAiModelConfig,
   setChannelPersona,
+  setGuildSttLanguage,
   setGuildVoice,
   setWakeWord,
   synthesizeSpeech,
@@ -392,6 +395,8 @@ export function startDashboardApi(client: Client): http.Server {
             voice: getVoiceSessionInfo(guildId),
             ttsVoice: getGuildVoice(guildId),
             availableVoices: AVAILABLE_TTS_VOICES,
+            sttLanguage: getGuildSttLanguage(guildId) ?? "auto",
+            availableSttLanguages: AVAILABLE_STT_LANGUAGES,
             wakeWord: getWakeWord(guildId),
             volume: getGuildVolume(guildId),
             greetings: isGreetingsEnabled(guildId),
@@ -460,6 +465,17 @@ export function startDashboardApi(client: Client): http.Server {
           const voice = String(body.voice ?? "auto");
           setGuildVoice(guildId, voice);
           sendJson(res, 200, { ttsVoice: getGuildVoice(guildId) });
+          return;
+        }
+
+        if (method === "PATCH" && sub === "/stt-language") {
+          const body = await readJsonBody(req);
+          const lang =
+            body.sttLanguage === null || body.sttLanguage === undefined
+              ? "auto"
+              : String(body.sttLanguage);
+          const saved = setGuildSttLanguage(guildId, lang);
+          sendJson(res, 200, { sttLanguage: saved ?? "auto" });
           return;
         }
 

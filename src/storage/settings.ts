@@ -4,6 +4,7 @@ import path from "node:path";
 export interface GuildSettings {
   wakeWord?: string | null;
   ttsVoice?: string;
+  sttLanguage?: string | null;
   volume?: number;
   greetings?: boolean;
 }

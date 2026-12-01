@@ -10,16 +10,19 @@ import {
 } from "discord.js";
 import { modCommand, registerModHandlers } from "./admin/mod";
 import {
+  AVAILABLE_STT_LANGUAGES,
   AVAILABLE_TTS_VOICES,
   DEFAULT_WAKE_WORD,
   addMemory,
   clearMemories,
+  getGuildSttLanguage,
   getGuildVoice,
   getWakeWord,
   handleVoiceUtterance,
   listMemories,
   removeMemory,
   setAiClient,
+  setGuildSttLanguage,
   setGuildVoice,
   setWakeWord,
   synthesizeSpeech,
@@ -72,6 +75,17 @@ const voiceSelectCommand = new SlashCommandBuilder()
       .setDescription("Choose a neural voice (or Auto to match reply language)")
       .setRequired(true)
       .addChoices(...AVAILABLE_TTS_VOICES)
+  );
+
+const languageCommand = new SlashCommandBuilder()
+  .setName("language")
+  .setDescription("Set Whisper speech recognition language (admins only)")
+  .addStringOption((option) =>
+    option
+      .setName("mode")
+      .setDescription("Choose Hybrid TR+EN, Auto, or a specific language")
+      .setRequired(true)
+      .addChoices(...AVAILABLE_STT_LANGUAGES)
   );
 
 const sayCommand = new SlashCommandBuilder()
@@ -148,6 +162,7 @@ const allSlashCommands = [
   ...textSlashCommands,
   wakewordCommand,
   voiceSelectCommand,
+  languageCommand,
   sayCommand,
   greetingsCommand,
   statusCommand,
@@ -269,6 +284,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
     const voiceName = interaction.options.getString("name", true);
     setGuildVoice(interaction.guildId, voiceName);
     await interaction.reply(`TTS voice updated to **${voiceName}**.`);
+    return;
+  }
+
+  if (interaction.commandName === "language") {
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You don't have permission to change the STT language.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!interaction.guildId) return;
+    const mode = interaction.options.getString("mode", true);
+    const saved = setGuildSttLanguage(interaction.guildId, mode);
+    const label =
+      AVAILABLE_STT_LANGUAGES.find((l) => l.value === (saved ?? "auto"))
+        ?.name ?? (saved ?? "auto");
+    await interaction.reply(`Speech recognition language set to **${label}**.`);
     return;
   }
 
