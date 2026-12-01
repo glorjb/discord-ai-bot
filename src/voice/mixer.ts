@@ -182,6 +182,11 @@ export class AudioMixer extends Readable {
   }
 
   private emitMixedFrame(): void {
+    // Prevent unbounded Node Readable buffer buildup if AudioPlayer ever stalls
+    if (this.readableLength > FRAME_BYTES * 25) {
+      return;
+    }
+
     const hasVoice = this.voiceQueue.length > 0;
     const hasMusic = !this.musicPaused && this.musicQueue.length > 0;
 

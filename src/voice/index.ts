@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  AudioPlayerStatus,
   EndBehaviorType,
   StreamType,
   VoiceConnectionStatus,
@@ -224,6 +225,19 @@ export function resumePlayback(guildId: string): boolean {
   return true;
 }
 
+function ensurePlayerActive(session: GuildVoiceSession): void {
+  if (session.player.state.status === AudioPlayerStatus.Idle) {
+    console.warn(
+      `[Voice] AudioPlayer was Idle in guild ${session.guildId} — reattaching mixer resource`
+    );
+    const resource = createAudioResource(session.mixer, {
+      inputType: StreamType.Raw,
+    });
+    session.connection.subscribe(session.player);
+    session.player.play(resource);
+  }
+}
+
 /**
  * Streams raw 48kHz stereo PCM directly into the voice overlay channel
  * (used by Gemini Live native audio for instant zero-FFmpeg playback with music ducking).
@@ -235,6 +249,7 @@ export function startLiveVoiceStream(guildId: string): {
   const session = sessions.get(guildId);
   if (!session) return null;
 
+  ensurePlayerActive(session);
   stopVoicePlayback(guildId);
   const token = ++session.voiceToken;
   session.isVoiceSpeaking = true;
@@ -277,6 +292,7 @@ export async function playAudioBuffer(
     throw new Error("ffmpeg-static binary path is unavailable.");
   }
 
+  ensurePlayerActive(session);
   stopVoicePlayback(guildId);
   const token = ++session.voiceToken;
   session.isVoiceSpeaking = true;
@@ -377,6 +393,7 @@ export function playAudioUrl(
     return;
   }
 
+  ensurePlayerActive(session);
   stopMusicPlayback(guildId);
   const token = ++session.musicToken;
   session.mixer.setMusicVolume(getGuildVolume(guildId));
@@ -634,6 +651,10 @@ export async function ensureVoiceConnection(
   const mixer = new AudioMixer(getGuildVolume(guildId));
   const resource = createAudioResource(mixer, {
     inputType: StreamType.Raw,
+  });
+
+  player.on("error", (err) => {
+    console.error(`[Voice] AudioPlayer error in guild ${guildId}:`, err.message);
   });
 
   connection.subscribe(player);
