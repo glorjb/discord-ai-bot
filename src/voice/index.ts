@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import {
   AudioPlayerStatus,
   EndBehaviorType,
+  NoSubscriberBehavior,
   StreamType,
   VoiceConnectionStatus,
   createAudioPlayer,
@@ -108,6 +109,7 @@ interface GuildVoiceSession {
   isVoiceSpeaking: boolean;
   voiceFfmpeg: ChildProcess | null;
   musicFfmpeg: ChildProcess | null;
+  musicSourceProc: ChildProcess | null;
   musicToken: number;
   voiceToken: number;
   emptyTimer: NodeJS.Timeout | null;
@@ -178,6 +180,10 @@ export function stopMusicPlayback(guildId: string): boolean {
   if (session.backpressureTimer) {
     clearInterval(session.backpressureTimer);
     session.backpressureTimer = null;
+  }
+  if (session.musicSourceProc && !session.musicSourceProc.killed) {
+    session.musicSourceProc.kill("SIGKILL");
+    session.musicSourceProc = null;
   }
   if (session.musicFfmpeg && !session.musicFfmpeg.killed) {
     session.musicFfmpeg.kill("SIGKILL");
@@ -492,6 +498,156 @@ export function playAudioUrl(
   });
 }
 
+/**
+ * Streams a YouTube URL by piping `yt-dlp -o -` directly into `ffmpeg -i pipe:0`.
+ * Avoids HTTP 403 / header / cipher errors when playing YouTube on cloud VMs.
+ */
+export function playYouTubeStream(
+  guildId: string,
+  youtubeUrl: string,
+  callbacks?: {
+    onFinish?: () => void;
+    onError?: (err: Error) => void;
+  }
+): void {
+  const session = sessions.get(guildId);
+  if (!session) {
+    callbacks?.onError?.(new Error("Not connected to a voice channel."));
+    return;
+  }
+
+  if (!ffmpegStatic) {
+    callbacks?.onError?.(new Error("ffmpeg-static binary path is unavailable."));
+    return;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { YOUTUBE_DL_PATH } = require("yt-dlp-exec/src/constants") as {
+    YOUTUBE_DL_PATH: string;
+  };
+
+  ensurePlayerActive(session);
+  stopMusicPlayback(guildId);
+  const token = ++session.musicToken;
+  session.mixer.setMusicVolume(getGuildVolume(guildId));
+
+  const ytdlp = spawn(
+    YOUTUBE_DL_PATH,
+    [
+      "-f",
+      "bestaudio/best",
+      "--no-playlist",
+      "--no-warnings",
+      "--quiet",
+      "-o",
+      "-",
+      youtubeUrl,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
+
+  const ffmpeg = spawn(
+    ffmpegStatic as string,
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      "pipe:0",
+      "-vn",
+      "-f",
+      "s16le",
+      "-ar",
+      String(SAMPLE_RATE),
+      "-ac",
+      String(CHANNELS),
+      "pipe:1",
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] }
+  );
+
+  session.musicSourceProc = ytdlp;
+  session.musicFfmpeg = ffmpeg;
+
+  ytdlp.stdout.pipe(ffmpeg.stdin);
+
+  ffmpeg.stdin.on("error", () => {
+    // Ignore EPIPE on /skip or /stop
+  });
+
+  session.backpressureTimer = setInterval(() => {
+    if (session.musicToken !== token || !ffmpeg.stdout || ffmpeg.killed) return;
+    const buffered = session.mixer.getMusicBufferBytes();
+    if (buffered > MAX_MUSIC_BUFFER_BYTES && !ffmpeg.stdout.isPaused()) {
+      ffmpeg.stdout.pause();
+    } else if (
+      buffered < MAX_MUSIC_BUFFER_BYTES / 2 &&
+      ffmpeg.stdout.isPaused()
+    ) {
+      ffmpeg.stdout.resume();
+    }
+  }, 100);
+
+  let settled = false;
+  let receivedAudio = false;
+  const finish = (err?: Error) => {
+    if (settled) return;
+    settled = true;
+
+    const wasInterrupted = session.musicToken !== token;
+    if (!wasInterrupted) {
+      if (session.backpressureTimer) {
+        clearInterval(session.backpressureTimer);
+        session.backpressureTimer = null;
+      }
+      if (session.musicSourceProc === ytdlp) session.musicSourceProc = null;
+      if (session.musicFfmpeg === ffmpeg) session.musicFfmpeg = null;
+    }
+
+    if (wasInterrupted) return;
+    if (err) callbacks?.onError?.(err);
+    else callbacks?.onFinish?.();
+  };
+
+  ffmpeg.stdout.on("data", (chunk: Buffer) => {
+    if (session.musicToken !== token) return;
+    if (!receivedAudio) {
+      receivedAudio = true;
+      console.log(`[Voice] Music PCM stream started in guild ${guildId}`);
+    }
+    session.mixer.pushMusicPcm(chunk);
+  });
+
+  ffmpeg.stdout.on("end", () => {
+    if (session.musicToken !== token) return;
+    if (!receivedAudio) {
+      finish(new Error("yt-dlp/ffmpeg produced no audio data"));
+      return;
+    }
+    session.mixer.markMusicStreamEnded(() => finish());
+  });
+
+  ytdlp.on("error", (err) => {
+    console.error("[Voice] yt-dlp spawn error:", err);
+    finish(err);
+  });
+
+  ytdlp.stderr.on("data", (data: Buffer) => {
+    const msg = data.toString().trim();
+    if (msg) console.error(`[Voice] yt-dlp stderr: ${msg}`);
+  });
+
+  ffmpeg.on("error", (err) => {
+    console.error("[Voice] Stream FFmpeg spawn error:", err);
+    finish(err);
+  });
+
+  ffmpeg.stderr.on("data", (data: Buffer) => {
+    const msg = data.toString().trim();
+    if (msg) console.error(`[Voice] Stream FFmpeg stderr: ${msg}`);
+  });
+}
+
 export function leaveVoiceChannel(guildId: string): boolean {
   if (!sessions.has(guildId)) return false;
   cleanupSession(guildId);
@@ -657,7 +813,9 @@ export async function ensureVoiceConnection(
     selfMute: false,
   });
 
-  const player = createAudioPlayer();
+  const player = createAudioPlayer({
+    behaviors: { noSubscriber: NoSubscriberBehavior.Play },
+  });
   const mixer = new AudioMixer(getGuildVolume(guildId));
 
   player.on("error", (err) => {
@@ -676,6 +834,7 @@ export async function ensureVoiceConnection(
     isVoiceSpeaking: false,
     voiceFfmpeg: null,
     musicFfmpeg: null,
+    musicSourceProc: null,
     musicToken: 0,
     voiceToken: 0,
     emptyTimer: null,

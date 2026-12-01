@@ -12,7 +12,6 @@ import {
   type Guild,
 } from "discord.js";
 import ytSearch from "yt-search";
-import { exec as ytdlpExec } from "yt-dlp-exec";
 import { recordSongPlayed } from "../storage/stats";
 import {
   ensureVoiceConnection,
@@ -21,6 +20,7 @@ import {
   onVoiceSessionCleanup,
   pausePlayback,
   playAudioUrl,
+  playYouTubeStream,
   resumePlayback,
   setGuildVolume,
   stopMusicPlayback,
@@ -420,32 +420,6 @@ async function searchTopTracks(
   }));
 }
 
-async function extractStreamUrl(track: Track): Promise<string> {
-  if (track.isDirectAudio) {
-    return track.url;
-  }
-
-  const result = await ytdlpExec(track.url, {
-    getUrl: true,
-    format: "bestaudio/best",
-    noPlaylist: true,
-    noWarnings: true,
-  });
-
-  const streamUrl = String(result.stdout ?? "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.startsWith("http"));
-
-  if (!streamUrl) {
-    throw new Error(
-      `Could not extract an audio stream URL for "${track.title}".`
-    );
-  }
-
-  return streamUrl;
-}
-
 async function playNext(
   guildId: string,
   options?: { skipped?: boolean }
@@ -472,18 +446,23 @@ async function playNext(
   }
 
   try {
-    const streamUrl = await extractStreamUrl(next);
     console.log(`[Music] Playing in ${guildId}: ${next.title}`);
 
-    playAudioUrl(guildId, streamUrl, {
+    const callbacks = {
       onFinish: () => {
         void playNext(guildId);
       },
-      onError: (err) => {
+      onError: (err: Error) => {
         console.error(`[Music] Playback error for "${next.title}":`, err);
         void playNext(guildId, { skipped: true });
       },
-    });
+    };
+
+    if (next.isDirectAudio) {
+      playAudioUrl(guildId, next.url, callbacks);
+    } else {
+      playYouTubeStream(guildId, next.url, callbacks);
+    }
   } catch (err) {
     console.error(`[Music] Failed to start "${next.title}":`, err);
     void playNext(guildId, { skipped: true });
