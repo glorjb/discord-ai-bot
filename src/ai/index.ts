@@ -27,8 +27,39 @@ export {
 } from "./memory";
 
 export const DEFAULT_WAKE_WORD = "OK JARVIS";
+const CONVERSATION_WINDOW_MS = 20_000;
 
 const guildWakeWords = new Map<string, string | null>();
+// Tracks active follow-up window per (guildId:userId) so users don't have to repeat "OK JARVIS" every turn
+const activeConversations = new Map<string, number>();
+
+const END_CONVERSATION_PATTERN =
+  /^(?:thanks?|thank you|goodbye|bye|see you|teşekkür(?:ler| ederim)?|sağ\s*ol|eyvallah|görüşürüz|tamam\s+sağ\s*ol|gracias|adiós|grazie|ciao)[.!?\s]*$/i;
+
+function getConversationKey(guildId: string, userId: string): string {
+  return `${guildId}:${userId}`;
+}
+
+function hasActiveConversation(guildId: string, userId: string): boolean {
+  const expiresAt = activeConversations.get(getConversationKey(guildId, userId));
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    activeConversations.delete(getConversationKey(guildId, userId));
+    return false;
+  }
+  return true;
+}
+
+function refreshConversation(guildId: string, userId: string): void {
+  activeConversations.set(
+    getConversationKey(guildId, userId),
+    Date.now() + CONVERSATION_WINDOW_MS
+  );
+}
+
+function endConversation(guildId: string, userId: string): void {
+  activeConversations.delete(getConversationKey(guildId, userId));
+}
 
 function getDefaultWakeWord(): string | null {
   const envWord = process.env.WAKE_WORD?.trim();
@@ -111,20 +142,35 @@ export const handleVoiceUtterance: SpeechHandler = async (
     let prompt = transcript;
     if (activeWakeWord) {
       const matched = matchWakeWord(transcript, activeWakeWord);
-      if (!matched) {
+      const inWindow = hasActiveConversation(
+        utterance.guildId,
+        utterance.userId
+      );
+
+      if (matched) {
+        prompt = matched;
+        refreshConversation(utterance.guildId, utterance.userId);
+      } else if (inWindow) {
+        prompt = transcript;
+        if (END_CONVERSATION_PATTERN.test(transcript)) {
+          endConversation(utterance.guildId, utterance.userId);
+        } else {
+          refreshConversation(utterance.guildId, utterance.userId);
+        }
+      } else {
         console.log(
           `[AI] Wake word "${activeWakeWord}" not detected — ignoring utterance`
         );
         return null;
       }
-      prompt = matched;
     }
 
     const llmStart = performance.now();
     const reply = await generateReply(
       utterance.channelId,
       utterance.username,
-      prompt
+      prompt,
+      { fastVoice: true }
     );
     const llmMs = Math.round(performance.now() - llmStart);
 
@@ -139,6 +185,11 @@ export const handleVoiceUtterance: SpeechHandler = async (
     const audioBuffer = await synthesizeSpeech(reply, utterance.guildId);
     const ttsMs = Math.round(performance.now() - ttsStart);
     const totalMs = Math.round(performance.now() - totalStart);
+
+    // Refresh window after reply is ready so the 20s timer starts when J.A.R.V.I.S. finishes answering
+    if (activeWakeWord && hasActiveConversation(utterance.guildId, utterance.userId)) {
+      refreshConversation(utterance.guildId, utterance.userId);
+    }
 
     console.log(
       `[AI] TTS (${ttsMs}ms, ${audioBuffer.length} bytes) | Total: ${totalMs}ms`

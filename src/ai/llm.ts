@@ -11,6 +11,7 @@ interface ChatMessage {
 const MAX_HISTORY_MESSAGES = 15;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GROQ_VOICE_MODEL = process.env.GROQ_VOICE_MODEL || "openai/gpt-oss-20b";
 
 const EMOJI_REGEX =
   /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]+/gu;
@@ -131,11 +132,13 @@ async function generateWithGemini(
 
 async function generateWithGroq(
   history: ChatMessage[],
-  systemInstruction: string
+  systemInstruction: string,
+  model = GROQ_MODEL,
+  maxTokens?: number
 ): Promise<string> {
   const groq = getGroqClient();
   const completion = await groq.chat.completions.create({
-    model: GROQ_MODEL,
+    model,
     messages: [
       { role: "system", content: systemInstruction },
       ...history.map((msg) => ({
@@ -143,6 +146,7 @@ async function generateWithGroq(
         content: msg.content,
       })),
     ],
+    ...(maxTokens ? { max_tokens: maxTokens } : {}),
   });
 
   return (completion.choices[0]?.message?.content ?? "").trim();
@@ -150,8 +154,26 @@ async function generateWithGroq(
 
 async function runProvider(
   messages: ChatMessage[],
-  systemInstruction: string
+  systemInstruction: string,
+  fastVoice = false
 ): Promise<string> {
+  // For live VC, go straight to Groq's fast model (~300ms) instead of waiting on slow/503 Gemini calls
+  if (fastVoice && process.env.GROQ_API_KEY) {
+    try {
+      return await generateWithGroq(
+        messages,
+        systemInstruction,
+        GROQ_VOICE_MODEL,
+        160
+      );
+    } catch (err) {
+      console.warn(
+        "[AI] Fast voice Groq model failed, falling back:",
+        (err as Error).message
+      );
+    }
+  }
+
   const provider = (process.env.LLM_PROVIDER ?? "gemini").toLowerCase();
   if (provider === "groq") {
     try {
@@ -189,7 +211,8 @@ async function runProvider(
 export async function generateReply(
   channelId: string,
   username: string,
-  message: string
+  message: string,
+  options?: { fastVoice?: boolean }
 ): Promise<string> {
   const cleanedMessage = message.trim();
   if (!cleanedMessage) {
@@ -211,7 +234,13 @@ export async function generateReply(
 
   let reply: string;
   try {
-    reply = stripEmojis(await runProvider(history, buildSystemPrompt(channelId)));
+    reply = stripEmojis(
+      await runProvider(
+        history,
+        buildSystemPrompt(channelId),
+        Boolean(options?.fastVoice)
+      )
+    );
   } catch (err) {
     const idx = history.lastIndexOf(userEntry);
     if (idx !== -1) {

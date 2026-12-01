@@ -29,9 +29,9 @@ const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
-const MIN_UTTERANCE_MS = 650;
-const SILENCE_DURATION_MS = 1100;
-const MIN_SPEECH_RMS = 450;
+const MIN_UTTERANCE_MS = 550;
+const SILENCE_DURATION_MS = 750;
+const MIN_SPEECH_RMS = 420;
 const DEFAULT_MUSIC_VOLUME = 35;
 
 const guildVolumes = new Map<string, number>();

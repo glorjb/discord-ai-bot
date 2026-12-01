@@ -1,4 +1,8 @@
 import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ComponentType,
   EmbedBuilder,
   Events,
   GuildMember,
@@ -36,6 +40,7 @@ interface GuildMusicState {
   skipVotes: Set<string>;
 }
 
+const MAX_PLAYLIST_TRACKS = 50;
 const musicStates = new Map<string, GuildMusicState>();
 
 const DIRECT_AUDIO_REGEX =
@@ -45,17 +50,21 @@ const YOUTUBE_URL_REGEX =
 
 export const playCommand = new SlashCommandBuilder()
   .setName("play")
-  .setDescription("Play a song from YouTube (URL or search) or a direct audio URL")
+  .setDescription(
+    "Play a song or YouTube playlist (URL or search with 3 choices)"
+  )
   .addStringOption((opt) =>
     opt
       .setName("query")
-      .setDescription("Song name, YouTube URL, or direct audio URL")
+      .setDescription("Song name, YouTube URL, YouTube playlist URL, or direct audio URL")
       .setRequired(true)
   );
 
 export const skipCommand = new SlashCommandBuilder()
   .setName("skip")
-  .setDescription("Vote to skip the current track (requires majority of undeafened VC members)");
+  .setDescription(
+    "Vote to skip the current track (requires majority of undeafened VC members)"
+  );
 
 export const queueCommand = new SlashCommandBuilder()
   .setName("queue")
@@ -71,7 +80,9 @@ export const resumeCommand = new SlashCommandBuilder()
 
 export const volumeCommand = new SlashCommandBuilder()
   .setName("volume")
-  .setDescription("Set or check the music volume (1-100%, applies to next track)")
+  .setDescription(
+    "Set or check the music volume (1-100%, applies to next track)"
+  )
   .addIntegerOption((opt) =>
     opt
       .setName("percent")
@@ -124,12 +135,51 @@ function extractYouTubeVideoId(url: string): string | null {
   }
 }
 
-async function resolveTrack(
+function extractYouTubePlaylistId(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const listId = parsed.searchParams.get("list");
+    // Ignore YouTube auto-generated Mix/Radio lists (RD...) which aren't standard playlists
+    if (!listId || listId.startsWith("RD")) return null;
+    return listId;
+  } catch {
+    return null;
+  }
+}
+
+async function resolvePlaylist(
+  listId: string,
+  requestedBy: string
+): Promise<{ title: string; url: string; thumbnail?: string; tracks: Track[] } | null> {
+  const playlist = await ytSearch({ listId });
+  if (!playlist || !playlist.videos || playlist.videos.length === 0) {
+    return null;
+  }
+
+  const tracks: Track[] = playlist.videos
+    .slice(0, MAX_PLAYLIST_TRACKS)
+    .filter((v) => v.videoId)
+    .map((v) => ({
+      title: v.title,
+      url: `https://www.youtube.com/watch?v=${v.videoId}`,
+      duration: v.duration?.timestamp || "Unknown",
+      thumbnail: v.thumbnail,
+      requestedBy,
+    }));
+
+  return {
+    title: playlist.title || "YouTube Playlist",
+    url: playlist.url || `https://www.youtube.com/playlist?list=${listId}`,
+    thumbnail: playlist.thumbnail ?? tracks[0]?.thumbnail,
+    tracks,
+  };
+}
+
+async function resolveDirectOrSingleUrl(
   query: string,
   requestedBy: string
 ): Promise<Track | null> {
   const trimmed = query.trim();
-  if (!trimmed) return null;
 
   if (DIRECT_AUDIO_REGEX.test(trimmed)) {
     const filename =
@@ -157,7 +207,7 @@ async function resolveTrack(
           requestedBy,
         };
       } catch {
-        // Fall through to generic URL handling
+        // Fall through
       }
     }
     return {
@@ -168,17 +218,22 @@ async function resolveTrack(
     };
   }
 
-  const results = await ytSearch(trimmed);
-  const first = results.videos[0];
-  if (!first) return null;
+  return null;
+}
 
-  return {
-    title: first.title,
-    url: first.url,
-    duration: first.timestamp || "Unknown",
-    thumbnail: first.thumbnail,
+async function searchTopTracks(
+  query: string,
+  requestedBy: string,
+  limit = 3
+): Promise<Track[]> {
+  const results = await ytSearch(query.trim());
+  return results.videos.slice(0, limit).map((v) => ({
+    title: v.title,
+    url: v.url,
+    duration: v.timestamp || "Unknown",
+    thumbnail: v.thumbnail,
     requestedBy,
-  };
+  }));
 }
 
 async function extractStreamUrl(track: Track): Promise<string> {
@@ -199,7 +254,9 @@ async function extractStreamUrl(track: Track): Promise<string> {
     .find((line) => line.startsWith("http"));
 
   if (!streamUrl) {
-    throw new Error(`Could not extract an audio stream URL for "${track.title}".`);
+    throw new Error(
+      `Could not extract an audio stream URL for "${track.title}".`
+    );
   }
 
   return streamUrl;
@@ -235,6 +292,33 @@ async function playNext(guildId: string): Promise<void> {
   }
 }
 
+function buildTrackEmbed(
+  track: Track,
+  startedNow: boolean,
+  queuePosition: number
+): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle(startedNow ? "Now Playing" : "Added to Queue")
+    .setDescription(`[${track.title}](${track.url})`)
+    .addFields(
+      { name: "Duration", value: track.duration, inline: true },
+      { name: "Requested by", value: track.requestedBy, inline: true }
+    );
+
+  if (!startedNow) {
+    embed.addFields({
+      name: "Position",
+      value: `#${queuePosition}`,
+      inline: true,
+    });
+  }
+  if (track.thumbnail) {
+    embed.setThumbnail(track.thumbnail);
+  }
+  return embed;
+}
+
 export function registerMusicHandlers(client: Client): void {
   onVoiceSessionCleanup((guildId) => {
     clearMusicQueue(guildId);
@@ -261,47 +345,162 @@ export function registerMusicHandlers(client: Client): void {
         return;
       }
 
-      const query = interaction.options.getString("query", true);
+      const query = interaction.options.getString("query", true).trim();
+      const requester = interaction.member.displayName;
       await interaction.deferReply();
 
       try {
-        await ensureVoiceConnection(client, voiceChannel);
-        const track = await resolveTrack(query, interaction.member.displayName);
+        // 1. Check for YouTube Playlist URL
+        if (YOUTUBE_URL_REGEX.test(query)) {
+          const listId = extractYouTubePlaylistId(query);
+          if (listId) {
+            const playlist = await resolvePlaylist(listId, requester);
+            if (!playlist || playlist.tracks.length === 0) {
+              await interaction.editReply(
+                "Could not load tracks from that playlist (make sure it is public or unlisted)."
+              );
+              return;
+            }
 
-        if (!track) {
+            await ensureVoiceConnection(client, voiceChannel);
+            const state = getMusicState(interaction.guild.id);
+            const shouldStartNow = !state.current;
+            state.queue.push(...playlist.tracks);
+
+            if (shouldStartNow) {
+              await playNext(interaction.guild.id);
+            }
+
+            const embed = new EmbedBuilder()
+              .setColor(0x5865f2)
+              .setTitle("Playlist Queued")
+              .setDescription(`[${playlist.title}](${playlist.url})`)
+              .addFields(
+                {
+                  name: "Tracks Added",
+                  value: `${playlist.tracks.length}`,
+                  inline: true,
+                },
+                { name: "Requested by", value: requester, inline: true }
+              );
+            if (playlist.thumbnail) {
+              embed.setThumbnail(playlist.thumbnail);
+            }
+
+            await interaction.editReply({ embeds: [embed] });
+            return;
+          }
+        }
+
+        // 2. Check for single YouTube URL or direct audio URL
+        const directTrack = await resolveDirectOrSingleUrl(query, requester);
+        if (directTrack) {
+          await ensureVoiceConnection(client, voiceChannel);
+          const state = getMusicState(interaction.guild.id);
+          const shouldStartNow = !state.current;
+          state.queue.push(directTrack);
+
+          if (shouldStartNow) {
+            await playNext(interaction.guild.id);
+          }
+
+          await interaction.editReply({
+            embeds: [
+              buildTrackEmbed(directTrack, shouldStartNow, state.queue.length),
+            ],
+          });
+          return;
+        }
+
+        // 3. Search query -> show top 3 results with clickable buttons
+        const choices = await searchTopTracks(query, requester, 3);
+        if (choices.length === 0) {
           await interaction.editReply(`No results found for **"${query}"**.`);
           return;
         }
 
-        const state = getMusicState(interaction.guild.id);
-        const shouldStartNow = !state.current;
-        state.queue.push(track);
-
-        if (shouldStartNow) {
-          await playNext(interaction.guild.id);
-        }
-
-        const embed = new EmbedBuilder()
+        const pickerEmbed = new EmbedBuilder()
           .setColor(0x5865f2)
-          .setTitle(shouldStartNow ? "Now Playing" : "Added to Queue")
-          .setDescription(`[${track.title}](${track.url})`)
-          .addFields(
-            { name: "Duration", value: track.duration, inline: true },
-            { name: "Requested by", value: track.requestedBy, inline: true }
-          );
+          .setTitle(`Pick a song for "${query}"`)
+          .setDescription(
+            choices
+              .map(
+                (t, i) =>
+                  `**${i + 1}.** [${t.title}](${t.url}) \`[${t.duration}]\``
+              )
+              .join("\n")
+          )
+          .setFooter({ text: "Click a button below within 30 seconds." });
 
-        if (!shouldStartNow) {
-          embed.addFields({
-            name: "Position",
-            value: `#${state.queue.length}`,
-            inline: true,
+        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+          ...choices.map((_, i) =>
+            new ButtonBuilder()
+              .setCustomId(`pick_${i}`)
+              .setLabel(`${i + 1}`)
+              .setStyle(ButtonStyle.Primary)
+          ),
+          new ButtonBuilder()
+            .setCustomId("pick_cancel")
+            .setLabel("Cancel")
+            .setStyle(ButtonStyle.Secondary)
+        );
+
+        const replyMsg = await interaction.editReply({
+          embeds: [pickerEmbed],
+          components: [row],
+        });
+
+        try {
+          const selection = await replyMsg.awaitMessageComponent({
+            componentType: ComponentType.Button,
+            time: 30_000,
+            filter: (btn) => btn.user.id === interaction.user.id,
+          });
+
+          if (selection.customId === "pick_cancel") {
+            await selection.update({
+              content: "Song selection cancelled.",
+              embeds: [],
+              components: [],
+            });
+            return;
+          }
+
+          const index = Number(selection.customId.replace("pick_", ""));
+          const chosen = choices[index];
+          if (!chosen) {
+            await selection.update({
+              content: "Invalid selection.",
+              embeds: [],
+              components: [],
+            });
+            return;
+          }
+
+          await selection.deferUpdate();
+          await ensureVoiceConnection(client, voiceChannel);
+
+          const state = getMusicState(interaction.guild.id);
+          const shouldStartNow = !state.current;
+          state.queue.push(chosen);
+
+          if (shouldStartNow) {
+            await playNext(interaction.guild.id);
+          }
+
+          await interaction.editReply({
+            embeds: [
+              buildTrackEmbed(chosen, shouldStartNow, state.queue.length),
+            ],
+            components: [],
+          });
+        } catch {
+          await interaction.editReply({
+            content: "Selection timed out.",
+            embeds: [],
+            components: [],
           });
         }
-        if (track.thumbnail) {
-          embed.setThumbnail(track.thumbnail);
-        }
-
-        await interaction.editReply({ embeds: [embed] });
       } catch (err) {
         console.error("[Music] /play error:", err);
         await interaction.editReply(
@@ -372,7 +571,6 @@ export function registerMusicHandlers(client: Client): void {
           .map((m) => m.id)
       );
 
-      // Remove votes from members who left or became deafened
       for (const voterId of [...state.skipVotes]) {
         if (!eligibleIds.has(voterId)) {
           state.skipVotes.delete(voterId);
