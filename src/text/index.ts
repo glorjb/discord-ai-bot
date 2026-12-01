@@ -16,13 +16,10 @@ import {
   summarizeConversation,
   type ImageAspectRatio,
 } from "../ai";
+import { isBotAdmin } from "../config";
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
-const PERSONA_ADMIN_IDS = new Set([
-  "675994735793537025",
-  "1495913226750132224",
-]);
 
 export const resetCommand = new SlashCommandBuilder()
   .setName("reset")
@@ -165,6 +162,14 @@ export function registerTextHandlers(client: Client): void {
     if (!interaction.isChatInputCommand()) return;
 
     if (interaction.commandName === "reset") {
+      if (!isBotAdmin(interaction.user.id)) {
+        await interaction.reply({
+          content: "You don't have permission to reset conversation memory.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
       clearChannelMemory(interaction.channelId);
       await interaction.reply({
         content: "Conversation memory for this channel has been cleared.",
@@ -218,7 +223,7 @@ export function registerTextHandlers(client: Client): void {
         return;
       }
 
-      if (!PERSONA_ADMIN_IDS.has(interaction.user.id)) {
+      if (!isBotAdmin(interaction.user.id)) {
         await interaction.reply({
           content: "You don't have permission to edit the bot's persona.",
           flags: MessageFlags.Ephemeral,

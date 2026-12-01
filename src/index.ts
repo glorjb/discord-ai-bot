@@ -16,6 +16,7 @@ import {
   setGuildVoice,
   setWakeWord,
 } from "./ai";
+import { isBotAdmin } from "./config";
 import {
   getNowPlaying,
   musicSlashCommands,
@@ -101,6 +102,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   if (interaction.commandName === "wakeword") {
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You don't have permission to edit the wake word.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
     if (!interaction.guildId) {
       await interaction.reply({
         content: "This command can only be used in a server.",
@@ -152,6 +161,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 
   if (interaction.commandName === "voice") {
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You don't have permission to change the bot's voice.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
     if (!interaction.guildId) {
       await interaction.reply({
         content: "This command can only be used in a server.",
