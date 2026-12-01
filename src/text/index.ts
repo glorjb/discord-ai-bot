@@ -20,8 +20,8 @@ import {
 } from "../ai";
 import { tryHandleNaturalModCommand } from "../admin/mod";
 import { isBotAdmin, resolveMemberName } from "../config";
-import { clearMusicQueue } from "../music";
-import { recordMessageSent } from "../storage/stats";
+import { clearMusicQueue, playTrackByQuery } from "../music";
+import { recordMessageSent, recordSongPlayed } from "../storage/stats";
 import {
   ensureVoiceConnection,
   leaveVoiceChannel,
@@ -296,6 +296,96 @@ function buildFeaturesEmbed(): EmbedBuilder {
     );
 }
 
+async function executeReplyActionTags(
+  client: Client,
+  message: Message,
+  rawReply: string
+): Promise<string> {
+  const tagRegex = /\[\[ACTION:(JOIN_VC|LEAVE_VC|STOP_AUDIO|PLAY:([^\]]+))\]\]/gi;
+  const matches = [...rawReply.matchAll(tagRegex)];
+  let cleanReply = rawReply.replace(tagRegex, "").trim();
+
+  if (matches.length === 0 || !message.guild) {
+    return cleanReply;
+  }
+
+  const tr = looksTurkish(message.content) || looksTurkish(cleanReply);
+
+  for (const match of matches) {
+    const fullAction = match[1].toUpperCase();
+    const playQuery = match[2]?.trim();
+
+    if (fullAction === "JOIN_VC") {
+      const vc = message.member?.voice.channel;
+      if (!vc) {
+        return tr
+          ? "Önce bir ses kanalına katılın, hemen arkanızdan gelirim."
+          : "Join a voice channel first, and I shall follow immediately.";
+      }
+      try {
+        await ensureVoiceConnection(client, vc);
+        if (!cleanReply) {
+          cleanReply = tr
+            ? `Elbette, **${vc.name}** kanalına katıldım.`
+            : `Right away. I have joined **${vc.name}**.`;
+        }
+      } catch (err) {
+        console.error("[Text] Action JOIN_VC failed:", err);
+        return tr
+          ? "Ses kanalına bağlanırken bir sorun oluştu."
+          : "I was unable to connect to the voice channel.";
+      }
+    } else if (fullAction === "LEAVE_VC") {
+      const left = leaveVoiceChannel(message.guild.id);
+      if (!left) {
+        return tr
+          ? "Zaten herhangi bir ses kanalında değilim."
+          : "I am not currently in a voice channel.";
+      }
+      if (!cleanReply) {
+        cleanReply = tr
+          ? "Ses kanalından ayrıldım."
+          : "I have disconnected from the voice channel.";
+      }
+    } else if (fullAction === "STOP_AUDIO") {
+      stopPlayback(message.guild.id);
+      clearMusicQueue(message.guild.id);
+      if (!cleanReply) {
+        cleanReply = tr ? "Anlaşıldı, durdurdum." : "Understood. Playback stopped.";
+      }
+    } else if (fullAction.startsWith("PLAY:") && playQuery) {
+      const vc = message.member?.voice.channel;
+      if (!vc) {
+        return tr
+          ? "Şarkıyı çalabilmem için önce bir ses kanalına katılın."
+          : "Join a voice channel first so I can play that for you.";
+      }
+      try {
+        await ensureVoiceConnection(client, vc);
+        const requester = resolveMemberName(
+          message.author.id,
+          message.member?.displayName ?? message.author.username
+        );
+        const res = await playTrackByQuery(message.guild.id, playQuery, requester);
+        if (res) {
+          recordSongPlayed(message.guild.id, message.author.id, 1);
+          cleanReply = tr
+            ? res.startedNow
+              ? `Elbette, **${res.track.title}** çalıyorum.`
+              : `**${res.track.title}** sıraya eklendi.`
+            : res.startedNow
+              ? `Right away. Playing **${res.track.title}**.`
+              : `Added **${res.track.title}** to the queue.`;
+        }
+      } catch (err) {
+        console.error("[Text] Action PLAY failed:", err);
+      }
+    }
+  }
+
+  return cleanReply;
+}
+
 export function registerTextHandlers(client: Client): void {
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
@@ -346,11 +436,19 @@ export function registerTextHandlers(client: Client): void {
       const fallbackName =
         message.member?.displayName ?? message.author.username;
       const username = resolveMemberName(message.author.id, fallbackName);
-      const reply = await generateReply(message.channelId, username, prompt, {
-        images: images.length > 0 ? images : undefined,
-        guildId: message.guildId ?? undefined,
-      });
+      const rawReply = await generateReply(
+        message.channelId,
+        username,
+        prompt,
+        {
+          images: images.length > 0 ? images : undefined,
+          guildId: message.guildId ?? undefined,
+        }
+      );
 
+      if (!rawReply) return;
+
+      const reply = await executeReplyActionTags(client, message, rawReply);
       if (!reply) return;
 
       const chunks = splitForDiscord(reply);
