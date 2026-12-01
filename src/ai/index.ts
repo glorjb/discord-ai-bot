@@ -286,9 +286,13 @@ async function tryHandleVoiceMusicCommand(
   }
 
   // Play: "play <song>" or "<song> çal" / "<song> aç"
-  const playEnMatch = cleaned.match(/^play\s+(.+)$/i);
-  const playTrMatch = cleaned.match(/^(.+?)\s+(?:çal|cal|aç|ac)(?:ar\s*mısın|sana)?[.!?\s]*$/i);
-  const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])?.trim();
+  const playEnMatch = cleaned.match(/^play\s+(?:me\s+)?(?:a\s+)?(.+)$/i);
+  const playTrMatch = cleaned.match(
+    /^(?:bana\s+)?(?:bir\s+)?(.+?)\s+(?:şarkısı|sarkisi|şarkısını|sarkisini|müziği|muzigi)?\s*(?:çal|cal|aç|ac)(?:ar\s*mısın|ar\s*misin|sana)?[.!?\s]*$/i
+  );
+  const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])
+    ?.replace(/\b(?:şarkısı|sarkisi|şarkısını|sarkisini|song|track)\b/gi, "")
+    .trim();
 
   if (songQuery && songQuery.length >= 2) {
     const result = await playTrackByQuery(
