@@ -93,9 +93,7 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
 
   const language = process.env.STT_LANGUAGE?.trim() || undefined;
   const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
-  const wakeHint = process.env.WAKE_WORD?.trim()
-    ? `${process.env.WAKE_WORD.trim()}, Hey Jarvis, voice chat, VC, sesten çık, şarkı çal`
-    : "OK JARVIS, Hey Jarvis, voice chat, VC, sesten çık, şarkı çal";
+  const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
 
   const response = (await groq.audio.transcriptions.create({
     file,

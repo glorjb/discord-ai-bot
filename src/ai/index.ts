@@ -60,9 +60,9 @@ const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
 let aiClientRef: Client | null = null;
 
-// Words that strongly signal the speaker is talking to a friend in VC, not J.A.R.V.I.S.
+// Only treat as a side conversation when the speaker explicitly opens by addressing another friend by name
 const FRIEND_ADDRESS_PATTERN =
-  /\b(?:kanka|oğlum|oglum|moruk|kardeşim|kardesim|bro|dude|lan|abi|arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
+  /^(?:hey\s+|ey\s+)?(?:arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
 
 export function setAiClient(client: Client): void {
   aiClientRef = client;
