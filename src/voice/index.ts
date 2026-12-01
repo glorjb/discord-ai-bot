@@ -226,10 +226,20 @@ export function resumePlayback(guildId: string): boolean {
 }
 
 function ensurePlayerActive(session: GuildVoiceSession): void {
-  if (session.player.state.status === AudioPlayerStatus.Idle) {
+  if (
+    session.player.state.status === AudioPlayerStatus.Idle ||
+    session.mixer.destroyed ||
+    session.mixer.readableEnded
+  ) {
     console.warn(
-      `[Voice] AudioPlayer was Idle in guild ${session.guildId} — reattaching mixer resource`
+      `[Voice] AudioPlayer/Mixer was inactive in guild ${session.guildId} — creating fresh AudioMixer`
     );
+    try {
+      session.mixer.destroyMixer();
+    } catch {
+      // already destroyed
+    }
+    session.mixer = new AudioMixer(getGuildVolume(session.guildId));
     const resource = createAudioResource(session.mixer, {
       inputType: StreamType.Raw,
     });
@@ -649,16 +659,12 @@ export async function ensureVoiceConnection(
 
   const player = createAudioPlayer();
   const mixer = new AudioMixer(getGuildVolume(guildId));
-  const resource = createAudioResource(mixer, {
-    inputType: StreamType.Raw,
-  });
 
   player.on("error", (err) => {
     console.error(`[Voice] AudioPlayer error in guild ${guildId}:`, err.message);
   });
 
   connection.subscribe(player);
-  player.play(resource);
 
   const session: GuildVoiceSession = {
     guildId,
@@ -694,6 +700,10 @@ export async function ensureVoiceConnection(
 
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    const resource = createAudioResource(session.mixer, {
+      inputType: StreamType.Raw,
+    });
+    session.player.play(resource);
     if (registeredSpeechHandler) {
       attachReceiver(client, session, registeredSpeechHandler);
     }
