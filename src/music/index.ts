@@ -9,6 +9,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
   type Client,
+  type Guild,
 } from "discord.js";
 import ytSearch from "yt-search";
 import { exec as ytdlpExec } from "yt-dlp-exec";
@@ -21,8 +22,11 @@ import {
   playAudioUrl,
   resumePlayback,
   setGuildVolume,
+  stopMusicPlayback,
   stopPlayback,
 } from "../voice";
+
+export type LoopMode = "off" | "track" | "queue";
 
 export interface Track {
   title: string;
@@ -37,11 +41,13 @@ interface GuildMusicState {
   current: Track | null;
   queue: Track[];
   paused: boolean;
+  loop: LoopMode;
   skipVotes: Set<string>;
 }
 
 const MAX_PLAYLIST_TRACKS = 50;
 const musicStates = new Map<string, GuildMusicState>();
+const musicListeners: Array<(guildId: string) => void> = [];
 
 const DIRECT_AUDIO_REGEX =
   /^https?:\/\/.+\.(mp3|wav|ogg|flac|m4a|aac|opus)(\?.*)?$/i;
@@ -56,7 +62,9 @@ export const playCommand = new SlashCommandBuilder()
   .addStringOption((opt) =>
     opt
       .setName("query")
-      .setDescription("Song name, YouTube URL, YouTube playlist URL, or direct audio URL")
+      .setDescription(
+        "Song name, YouTube URL, YouTube playlist URL, or direct audio URL"
+      )
       .setRequired(true)
   );
 
@@ -80,9 +88,7 @@ export const resumeCommand = new SlashCommandBuilder()
 
 export const volumeCommand = new SlashCommandBuilder()
   .setName("volume")
-  .setDescription(
-    "Set or check the music volume (1-100%, applies to next track)"
-  )
+  .setDescription("Set or check the live music volume (1-100%)")
   .addIntegerOption((opt) =>
     opt
       .setName("percent")
@@ -101,13 +107,51 @@ export const musicSlashCommands = [
   volumeCommand,
 ];
 
+export function onMusicStateChange(listener: (guildId: string) => void): void {
+  musicListeners.push(listener);
+}
+
+function notifyMusicChange(guildId: string): void {
+  for (const listener of musicListeners) {
+    try {
+      listener(guildId);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function getMusicState(guildId: string): GuildMusicState {
   let state = musicStates.get(guildId);
   if (!state) {
-    state = { current: null, queue: [], paused: false, skipVotes: new Set() };
+    state = {
+      current: null,
+      queue: [],
+      paused: false,
+      loop: "off",
+      skipVotes: new Set(),
+    };
     musicStates.set(guildId, state);
   }
   return state;
+}
+
+export function getMusicSnapshot(guildId: string): {
+  current: Track | null;
+  queue: Track[];
+  paused: boolean;
+  loop: LoopMode;
+} {
+  const state = musicStates.get(guildId);
+  if (!state) {
+    return { current: null, queue: [], paused: false, loop: "off" };
+  }
+  return {
+    current: state.current,
+    queue: [...state.queue],
+    paused: state.paused,
+    loop: state.loop,
+  };
 }
 
 export function clearMusicQueue(guildId: string): void {
@@ -117,10 +161,38 @@ export function clearMusicQueue(guildId: string): void {
   state.queue = [];
   state.paused = false;
   state.skipVotes.clear();
+  notifyMusicChange(guildId);
 }
 
 export function getNowPlaying(guildId: string): Track | null {
   return musicStates.get(guildId)?.current ?? null;
+}
+
+export function removeQueuedTrack(guildId: string, index: number): Track | null {
+  const state = musicStates.get(guildId);
+  if (!state || index < 0 || index >= state.queue.length) return null;
+  const [removed] = state.queue.splice(index, 1);
+  notifyMusicChange(guildId);
+  return removed ?? null;
+}
+
+export function setMusicPausedState(guildId: string, paused: boolean): boolean {
+  const ok = paused ? pausePlayback(guildId) : resumePlayback(guildId);
+  if (ok) {
+    const state = musicStates.get(guildId);
+    if (state) state.paused = paused;
+    notifyMusicChange(guildId);
+  }
+  return ok;
+}
+
+export function cycleLoopMode(guildId: string): LoopMode {
+  const state = getMusicState(guildId);
+  const order: LoopMode[] = ["off", "track", "queue"];
+  const next = order[(order.indexOf(state.loop) + 1) % order.length];
+  state.loop = next;
+  notifyMusicChange(guildId);
+  return next;
 }
 
 function extractYouTubeVideoId(url: string): string | null {
@@ -139,7 +211,6 @@ function extractYouTubePlaylistId(url: string): string | null {
   try {
     const parsed = new URL(url);
     const listId = parsed.searchParams.get("list");
-    // Ignore YouTube auto-generated Mix/Radio lists (RD...) which aren't standard playlists
     if (!listId || listId.startsWith("RD")) return null;
     return listId;
   } catch {
@@ -150,7 +221,12 @@ function extractYouTubePlaylistId(url: string): string | null {
 async function resolvePlaylist(
   listId: string,
   requestedBy: string
-): Promise<{ title: string; url: string; thumbnail?: string; tracks: Track[] } | null> {
+): Promise<{
+  title: string;
+  url: string;
+  thumbnail?: string;
+  tracks: Track[];
+} | null> {
   const playlist = await ytSearch({ listId });
   if (!playlist || !playlist.videos || playlist.videos.length === 0) {
     return null;
@@ -262,12 +338,26 @@ async function extractStreamUrl(track: Track): Promise<string> {
   return streamUrl;
 }
 
-async function playNext(guildId: string): Promise<void> {
+async function playNext(
+  guildId: string,
+  options?: { skipped?: boolean }
+): Promise<void> {
   const state = getMusicState(guildId);
+  const previous = state.current;
+
+  if (!options?.skipped && previous) {
+    if (state.loop === "track") {
+      state.queue.unshift(previous);
+    } else if (state.loop === "queue") {
+      state.queue.push(previous);
+    }
+  }
+
   const next = state.queue.shift() ?? null;
   state.current = next;
   state.paused = false;
   state.skipVotes.clear();
+  notifyMusicChange(guildId);
 
   if (!next) {
     return;
@@ -283,13 +373,173 @@ async function playNext(guildId: string): Promise<void> {
       },
       onError: (err) => {
         console.error(`[Music] Playback error for "${next.title}":`, err);
-        void playNext(guildId);
+        void playNext(guildId, { skipped: true });
       },
     });
   } catch (err) {
     console.error(`[Music] Failed to start "${next.title}":`, err);
-    void playNext(guildId);
+    void playNext(guildId, { skipped: true });
   }
+}
+
+/**
+ * Programmatic helper for voice-controlled music ("OK JARVIS, play ...") and Dashboard API.
+ */
+export async function playTrackByQuery(
+  guildId: string,
+  query: string,
+  requestedBy: string
+): Promise<{ track: Track; startedNow: boolean } | null> {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+
+  let track = await resolveDirectOrSingleUrl(trimmed, requestedBy);
+  if (!track) {
+    const results = await searchTopTracks(trimmed, requestedBy, 1);
+    track = results[0] ?? null;
+  }
+  if (!track) return null;
+
+  const state = getMusicState(guildId);
+  const startedNow = !state.current;
+  state.queue.push(track);
+  notifyMusicChange(guildId);
+
+  if (startedNow) {
+    await playNext(guildId);
+  }
+  return { track, startedNow };
+}
+
+export async function skipTrackNow(guildId: string): Promise<string | null> {
+  const state = musicStates.get(guildId);
+  if (!state?.current) return null;
+  const skippedTitle = state.current.title;
+  stopMusicPlayback(guildId);
+  await playNext(guildId, { skipped: true });
+  return skippedTitle;
+}
+
+async function castSkipVote(
+  guild: Guild,
+  member: GuildMember
+): Promise<{ ok: boolean; message: string; ephemeral: boolean }> {
+  const state = musicStates.get(guild.id);
+  if (!state?.current) {
+    return {
+      ok: false,
+      message: "Nothing is currently playing.",
+      ephemeral: true,
+    };
+  }
+
+  const voiceInfo = getVoiceSessionInfo(guild.id);
+  if (!voiceInfo.connected || !voiceInfo.channelId) {
+    return {
+      ok: false,
+      message: "I'm not currently in a voice channel.",
+      ephemeral: true,
+    };
+  }
+
+  const botVoiceChannel = guild.channels.cache.get(voiceInfo.channelId);
+  if (!botVoiceChannel || !botVoiceChannel.isVoiceBased()) {
+    return {
+      ok: false,
+      message: "Could not find my current voice channel.",
+      ephemeral: true,
+    };
+  }
+
+  if (member.voice.channelId !== botVoiceChannel.id) {
+    return {
+      ok: false,
+      message:
+        "You need to be in the same voice channel as the bot to vote to skip.",
+      ephemeral: true,
+    };
+  }
+
+  if (member.voice.deaf) {
+    return {
+      ok: false,
+      message: "You can't vote to skip while deafened.",
+      ephemeral: true,
+    };
+  }
+
+  const eligibleIds = new Set(
+    botVoiceChannel.members
+      .filter((m) => !m.user.bot && !m.voice.deaf)
+      .map((m) => m.id)
+  );
+
+  for (const voterId of [...state.skipVotes]) {
+    if (!eligibleIds.has(voterId)) {
+      state.skipVotes.delete(voterId);
+    }
+  }
+
+  const required = Math.floor(eligibleIds.size / 2) + 1;
+
+  if (state.skipVotes.has(member.id)) {
+    return {
+      ok: false,
+      message: `You already voted to skip (**${state.skipVotes.size}/${required}** votes needed).`,
+      ephemeral: true,
+    };
+  }
+
+  state.skipVotes.add(member.id);
+  const votes = state.skipVotes.size;
+
+  if (votes >= required) {
+    const skippedTitle = state.current.title;
+    stopMusicPlayback(guild.id);
+    await playNext(guild.id, { skipped: true });
+    return {
+      ok: true,
+      message: `Skip vote passed (**${votes}/${required}**) — skipped **${skippedTitle}**.`,
+      ephemeral: false,
+    };
+  }
+
+  return {
+    ok: true,
+    message: `**${member.displayName}** voted to skip **${state.current.title}** (**${votes}/${required}** votes needed).`,
+    ephemeral: false,
+  };
+}
+
+function buildMusicControlRow(guildId: string): ActionRowBuilder<ButtonBuilder> {
+  const state = getMusicState(guildId);
+  const loopLabel =
+    state.loop === "off"
+      ? "Loop: Off"
+      : state.loop === "track"
+        ? "Loop: Track"
+        : "Loop: Queue";
+
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId("music_toggle_pause")
+      .setLabel(state.paused ? "Resume" : "Pause")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId("music_vote_skip")
+      .setLabel("Vote Skip")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId("music_cycle_loop")
+      .setLabel(loopLabel)
+      .setStyle(
+        state.loop === "off" ? ButtonStyle.Secondary : ButtonStyle.Success
+      ),
+    new ButtonBuilder()
+      .setCustomId("music_stop")
+      .setLabel("Stop")
+      .setStyle(ButtonStyle.Danger)
+  );
 }
 
 function buildTrackEmbed(
@@ -324,6 +574,63 @@ export function registerMusicHandlers(client: Client): void {
     clearMusicQueue(guildId);
   });
 
+  // Handle persistent interactive music player buttons
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isButton()) return;
+    if (!interaction.customId.startsWith("music_")) return;
+    if (!interaction.guild || !(interaction.member instanceof GuildMember)) {
+      return;
+    }
+
+    const guildId = interaction.guild.id;
+
+    if (interaction.customId === "music_toggle_pause") {
+      const state = getMusicState(guildId);
+      if (!state.current) {
+        await interaction.reply({
+          content: "Nothing is currently playing.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const nextPaused = !state.paused;
+      setMusicPausedState(guildId, nextPaused);
+      await interaction.update({
+        components: [buildMusicControlRow(guildId)],
+      });
+      return;
+    }
+
+    if (interaction.customId === "music_vote_skip") {
+      const result = await castSkipVote(interaction.guild, interaction.member);
+      await interaction.reply({
+        content: result.message,
+        ...(result.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+      });
+      return;
+    }
+
+    if (interaction.customId === "music_cycle_loop") {
+      cycleLoopMode(guildId);
+      await interaction.update({
+        components: [buildMusicControlRow(guildId)],
+      });
+      return;
+    }
+
+    if (interaction.customId === "music_stop") {
+      stopPlayback(guildId);
+      clearMusicQueue(guildId);
+      await interaction.update({
+        components: [],
+      });
+      await interaction.followUp({
+        content: `**${interaction.member.displayName}** stopped playback and cleared the queue.`,
+      });
+    }
+  });
+
+  // Handle music slash commands
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
 
@@ -350,7 +657,6 @@ export function registerMusicHandlers(client: Client): void {
       await interaction.deferReply();
 
       try {
-        // 1. Check for YouTube Playlist URL
         if (YOUTUBE_URL_REGEX.test(query)) {
           const listId = extractYouTubePlaylistId(query);
           if (listId) {
@@ -366,6 +672,7 @@ export function registerMusicHandlers(client: Client): void {
             const state = getMusicState(interaction.guild.id);
             const shouldStartNow = !state.current;
             state.queue.push(...playlist.tracks);
+            notifyMusicChange(interaction.guild.id);
 
             if (shouldStartNow) {
               await playNext(interaction.guild.id);
@@ -387,18 +694,21 @@ export function registerMusicHandlers(client: Client): void {
               embed.setThumbnail(playlist.thumbnail);
             }
 
-            await interaction.editReply({ embeds: [embed] });
+            await interaction.editReply({
+              embeds: [embed],
+              components: [buildMusicControlRow(interaction.guild.id)],
+            });
             return;
           }
         }
 
-        // 2. Check for single YouTube URL or direct audio URL
         const directTrack = await resolveDirectOrSingleUrl(query, requester);
         if (directTrack) {
           await ensureVoiceConnection(client, voiceChannel);
           const state = getMusicState(interaction.guild.id);
           const shouldStartNow = !state.current;
           state.queue.push(directTrack);
+          notifyMusicChange(interaction.guild.id);
 
           if (shouldStartNow) {
             await playNext(interaction.guild.id);
@@ -408,11 +718,11 @@ export function registerMusicHandlers(client: Client): void {
             embeds: [
               buildTrackEmbed(directTrack, shouldStartNow, state.queue.length),
             ],
+            components: [buildMusicControlRow(interaction.guild.id)],
           });
           return;
         }
 
-        // 3. Search query -> show top 3 results with clickable buttons
         const choices = await searchTopTracks(query, requester, 3);
         if (choices.length === 0) {
           await interaction.editReply(`No results found for **"${query}"**.`);
@@ -483,6 +793,7 @@ export function registerMusicHandlers(client: Client): void {
           const state = getMusicState(interaction.guild.id);
           const shouldStartNow = !state.current;
           state.queue.push(chosen);
+          notifyMusicChange(interaction.guild.id);
 
           if (shouldStartNow) {
             await playNext(interaction.guild.id);
@@ -492,7 +803,7 @@ export function registerMusicHandlers(client: Client): void {
             embeds: [
               buildTrackEmbed(chosen, shouldStartNow, state.queue.length),
             ],
-            components: [],
+            components: [buildMusicControlRow(interaction.guild.id)],
           });
         } catch {
           await interaction.editReply({
@@ -519,89 +830,11 @@ export function registerMusicHandlers(client: Client): void {
         return;
       }
 
-      const state = musicStates.get(interaction.guild.id);
-      if (!state?.current) {
-        await interaction.reply({
-          content: "Nothing is currently playing.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      const voiceInfo = getVoiceSessionInfo(interaction.guild.id);
-      if (!voiceInfo.connected || !voiceInfo.channelId) {
-        await interaction.reply({
-          content: "I'm not currently in a voice channel.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      const botVoiceChannel = interaction.guild.channels.cache.get(
-        voiceInfo.channelId
-      );
-      if (!botVoiceChannel || !botVoiceChannel.isVoiceBased()) {
-        await interaction.reply({
-          content: "Could not find my current voice channel.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      if (interaction.member.voice.channelId !== botVoiceChannel.id) {
-        await interaction.reply({
-          content:
-            "You need to be in the same voice channel as the bot to vote to skip.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      if (interaction.member.voice.deaf) {
-        await interaction.reply({
-          content: "You can't vote to skip while deafened.",
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      const eligibleIds = new Set(
-        botVoiceChannel.members
-          .filter((m) => !m.user.bot && !m.voice.deaf)
-          .map((m) => m.id)
-      );
-
-      for (const voterId of [...state.skipVotes]) {
-        if (!eligibleIds.has(voterId)) {
-          state.skipVotes.delete(voterId);
-        }
-      }
-
-      const required = Math.floor(eligibleIds.size / 2) + 1;
-
-      if (state.skipVotes.has(interaction.user.id)) {
-        await interaction.reply({
-          content: `You already voted to skip (**${state.skipVotes.size}/${required}** votes needed).`,
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-
-      state.skipVotes.add(interaction.user.id);
-      const votes = state.skipVotes.size;
-
-      if (votes >= required) {
-        const skippedTitle = state.current.title;
-        stopPlayback(interaction.guild.id);
-        await playNext(interaction.guild.id);
-        await interaction.reply(
-          `Skip vote passed (**${votes}/${required}**) — skipped **${skippedTitle}**.`
-        );
-      } else {
-        await interaction.reply(
-          `**${interaction.member.displayName}** voted to skip **${state.current.title}** (**${votes}/${required}** votes needed).`
-        );
-      }
+      const result = await castSkipVote(interaction.guild, interaction.member);
+      await interaction.reply({
+        content: result.message,
+        ...(result.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+      });
       return;
     }
 
@@ -626,8 +859,9 @@ export function registerMusicHandlers(client: Client): void {
       const lines: string[] = [];
       if (state.current) {
         const statusTag = state.paused ? " (Paused)" : "";
+        const loopTag = state.loop !== "off" ? ` [Loop: ${state.loop}]` : "";
         lines.push(
-          `**Now Playing${statusTag}:** [${state.current.title}](${state.current.url}) \`[${state.current.duration}]\``
+          `**Now Playing${statusTag}${loopTag}:** [${state.current.title}](${state.current.url}) \`[${state.current.duration}]\``
         );
       }
 
@@ -647,17 +881,16 @@ export function registerMusicHandlers(client: Client): void {
         .setTitle("Music Queue")
         .setDescription(lines.join("\n"));
 
-      await interaction.reply({ embeds: [embed] });
+      await interaction.reply({
+        embeds: [embed],
+        components: [buildMusicControlRow(interaction.guildId)],
+      });
       return;
     }
 
     if (interaction.commandName === "pause") {
       if (!interaction.guildId) return;
-      const paused = pausePlayback(interaction.guildId);
-      if (paused) {
-        const state = musicStates.get(interaction.guildId);
-        if (state) state.paused = true;
-      }
+      const paused = setMusicPausedState(interaction.guildId, true);
       await interaction.reply({
         content: paused ? "Paused playback." : "Nothing is playing right now.",
         flags: MessageFlags.Ephemeral,
@@ -667,11 +900,7 @@ export function registerMusicHandlers(client: Client): void {
 
     if (interaction.commandName === "resume") {
       if (!interaction.guildId) return;
-      const resumed = resumePlayback(interaction.guildId);
-      if (resumed) {
-        const state = musicStates.get(interaction.guildId);
-        if (state) state.paused = false;
-      }
+      const resumed = setMusicPausedState(interaction.guildId, false);
       await interaction.reply({
         content: resumed ? "Resumed playback." : "Playback is not paused.",
         flags: MessageFlags.Ephemeral,
@@ -690,9 +919,7 @@ export function registerMusicHandlers(client: Client): void {
         return;
       }
       const updated = setGuildVolume(interaction.guildId, percent);
-      await interaction.reply(
-        `Music volume set to **${updated}%** (applies to the next track).`
-      );
+      await interaction.reply(`Music volume set to **${updated}%**.`);
     }
   });
 }

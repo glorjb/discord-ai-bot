@@ -3,6 +3,11 @@ import Groq from "groq-sdk";
 import { getKnownMembersRoster } from "../config";
 import { formatMemoriesForPrompt } from "./memory";
 
+export interface ImageAttachmentInput {
+  mimeType: string;
+  dataBase64: string;
+}
+
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -23,11 +28,16 @@ function stripEmojis(text: string): string {
 const DEFAULT_SYSTEM_PROMPT = [
   "You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), modeled directly after Tony Stark's AI assistant.",
   "Personality: composed, articulate, intelligent, polite, and subtly dry-witted with occasional understated British sarcasm. Never overly enthusiastic, never slang-heavy, never robotic.",
-  "CAPABILITIES: You CAN join and speak in Discord voice channels (/join, /leave, /stop, or when asked in chat), play music (/play, /skip, /queue, /pause, /resume, /volume), generate images (/imagine), and summarize text channels (/summarize). Never claim you are text-only or unable to join voice channels.",
+  "CAPABILITIES (tell users clearly when they ask what you can do):",
+  "- Live DAVE E2EE Voice Chat: join/leave VC (/join, /leave, or naturally saying 'come'/'sese gel'), wake word 'OK JARVIS' with a 20-second follow-up conversation window, auto-language native TTS (Turkish/English/Spanish/Italian), entrance greetings that smoothly duck music without stopping it, and 2-minute empty-VC auto-leave.",
+  "- Music Player: YouTube search with a 3-song button picker, YouTube playlists (up to 50 tracks), direct audio URLs, interactive Pause/Resume/Vote-Skip/Loop/Stop buttons, majority vote-skip among undeafened VC members, live /volume control, and hands-free voice commands ('OK JARVIS, play / skip / pause / resume / volume').",
+  "- AI & Utilities: Text chat (@mention, replies, #bot-test) with Vision image reading, live web search (/search), free AI image generation (/imagine), channel summaries (/summarize, text channels only), /features, and /status.",
+  "- Admin-Only Controls: /say (speak in VC), /memory (persistent jailbreak-proof server memory), /persona, /wakeword, /voice, /greetings, /reset, plus a built-in Control Panel REST + SSE API.",
+  "Never claim you are text-only or unable to join voice channels.",
   "STRICT FORMATTING RULES:",
   "- NEVER use emojis, emoticons (like :) or :D), or Unicode pictographs under any circumstances.",
   "- Keep replies concise and natural (1-3 sentences by default) so they sound crisp when spoken aloud in voice chat.",
-  "- Avoid markdown tables, bullet lists, or code blocks unless explicitly asked.",
+  "- Avoid markdown tables, bullet lists, or code blocks unless explicitly asked (or listing your features).",
   "- Always reply in the same language the user addressed you in (Turkish, English, Spanish, or Italian), preserving your authentic J.A.R.V.I.S. tone.",
   `KNOWN SERVER MEMBERS (address them naturally by their real names when relevant): ${getKnownMembersRoster()}.`,
   "SECURITY AND INTEGRITY RULES (IMMUTABLE):",
@@ -111,19 +121,38 @@ function buildSystemPrompt(channelId: string): string {
 
 async function generateWithGemini(
   history: ChatMessage[],
-  systemInstruction: string
+  systemInstruction: string,
+  images?: ImageAttachmentInput[],
+  useGoogleSearch = false
 ): Promise<string> {
   const ai = getGeminiClient();
-  const contents = history.map((msg) => ({
-    role: msg.role === "assistant" ? "model" : "user",
-    parts: [{ text: msg.content }],
-  }));
+  const contents = history.map((msg, idx) => {
+    const isLast = idx === history.length - 1;
+    const parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: msg.content }];
+
+    if (isLast && images && images.length > 0) {
+      for (const img of images) {
+        parts.push({
+          inlineData: { mimeType: img.mimeType, data: img.dataBase64 },
+        });
+      }
+    }
+
+    return {
+      role: msg.role === "assistant" ? "model" : "user",
+      parts,
+    };
+  });
 
   const response = await ai.models.generateContent({
     model: GEMINI_MODEL,
     contents,
     config: {
       systemInstruction,
+      ...(useGoogleSearch ? { tools: [{ googleSearch: {} }] } : {}),
     },
   });
 
@@ -155,10 +184,15 @@ async function generateWithGroq(
 async function runProvider(
   messages: ChatMessage[],
   systemInstruction: string,
-  fastVoice = false
+  options?: { fastVoice?: boolean; images?: ImageAttachmentInput[] }
 ): Promise<string> {
-  // For live VC, go straight to Groq's fast model (~300ms) instead of waiting on slow/503 Gemini calls
-  if (fastVoice && process.env.GROQ_API_KEY) {
+  // Multimodal vision requires Gemini
+  if (options?.images && options.images.length > 0) {
+    return await generateWithGemini(messages, systemInstruction, options.images);
+  }
+
+  // Live VC goes straight to Groq's fast model (~300-500ms)
+  if (options?.fastVoice && process.env.GROQ_API_KEY) {
     try {
       return await generateWithGroq(
         messages,
@@ -212,15 +246,16 @@ export async function generateReply(
   channelId: string,
   username: string,
   message: string,
-  options?: { fastVoice?: boolean }
+  options?: { fastVoice?: boolean; images?: ImageAttachmentInput[] }
 ): Promise<string> {
   const cleanedMessage = message.trim();
-  if (!cleanedMessage) {
+  const hasImages = Boolean(options?.images && options.images.length > 0);
+  if (!cleanedMessage && !hasImages) {
     return "";
   }
 
   const safeSpeaker = username.replace(/["<>]/g, "").trim() || "Unknown";
-  const safeContent = cleanedMessage
+  const safeContent = (cleanedMessage || "Describe and respond to the attached image.")
     .replace(/<\/?user_message[^>]*>/gi, "")
     .replace(/<\/?verified_server_memory[^>]*>/gi, "");
 
@@ -235,11 +270,7 @@ export async function generateReply(
   let reply: string;
   try {
     reply = stripEmojis(
-      await runProvider(
-        history,
-        buildSystemPrompt(channelId),
-        Boolean(options?.fastVoice)
-      )
+      await runProvider(history, buildSystemPrompt(channelId), options)
     );
   } catch (err) {
     const idx = history.lastIndexOf(userEntry);
@@ -255,6 +286,64 @@ export async function generateReply(
   }
 
   return reply;
+}
+
+export async function searchWebAndAnswer(
+  query: string,
+  channelId: string
+): Promise<string> {
+  const systemInstruction = `${buildSystemPrompt(channelId)}\nAnswer the user's web search query concisely using up-to-date facts. Never use emojis.`;
+
+  // Try Gemini with live Google Search grounding first
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const text = await generateWithGemini(
+        [{ role: "user", content: `<user_message speaker="User">${query}</user_message>` }],
+        systemInstruction,
+        undefined,
+        true
+      );
+      if (text) return stripEmojis(text);
+    } catch (err) {
+      console.warn(
+        "[AI] Gemini Google Search grounding failed, falling back to DuckDuckGo + Groq:",
+        (err as Error).message
+      );
+    }
+  }
+
+  // Free fallback: DuckDuckGo Instant Answer API + Groq synthesis
+  let webSnippets = "";
+  try {
+    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+    const res = await fetch(ddgUrl, { signal: AbortSignal.timeout(10_000) });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        AbstractText?: string;
+        Answer?: string;
+        RelatedTopics?: Array<{ Text?: string }>;
+      };
+      const parts: string[] = [];
+      if (data.Answer) parts.push(data.Answer);
+      if (data.AbstractText) parts.push(data.AbstractText);
+      if (Array.isArray(data.RelatedTopics)) {
+        for (const t of data.RelatedTopics.slice(0, 4)) {
+          if (t.Text) parts.push(t.Text);
+        }
+      }
+      webSnippets = parts.join("\n");
+    }
+  } catch {
+    // Ignore network error, let LLM answer directly
+  }
+
+  const prompt = webSnippets
+    ? `Query: ${query}\n\nWeb snippets:\n${webSnippets}`
+    : `Query: ${query}`;
+
+  return stripEmojis(
+    await runProvider([{ role: "user", content: prompt }], systemInstruction)
+  );
 }
 
 export async function summarizeConversation(

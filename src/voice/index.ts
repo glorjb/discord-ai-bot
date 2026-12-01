@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
-  AudioPlayerStatus,
   EndBehaviorType,
   StreamType,
   VoiceConnectionStatus,
@@ -21,8 +20,10 @@ import {
 } from "discord.js";
 import ffmpegStatic from "ffmpeg-static";
 import prism from "prism-media";
+import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
 import type { SpeechHandler, VoiceUtterance } from "../types";
+import { AudioMixer } from "./mixer";
 import { pcmToWav } from "./wav";
 
 const SAMPLE_RATE = 48000;
@@ -33,8 +34,11 @@ const MIN_UTTERANCE_MS = 550;
 const SILENCE_DURATION_MS = 750;
 const MIN_SPEECH_RMS = 420;
 const DEFAULT_MUSIC_VOLUME = 35;
+const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
+const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
 
 const guildVolumes = new Map<string, number>();
+const guildGreetingsEnabled = new Map<string, boolean>();
 
 export function getGuildVolume(guildId: string): number {
   return guildVolumes.get(guildId) ?? DEFAULT_MUSIC_VOLUME;
@@ -43,14 +47,25 @@ export function getGuildVolume(guildId: string): number {
 export function setGuildVolume(guildId: string, percent: number): number {
   const clamped = Math.max(1, Math.min(100, Math.round(percent)));
   guildVolumes.set(guildId, clamped);
+  const session = sessions.get(guildId);
+  if (session) {
+    session.mixer.setMusicVolume(clamped);
+  }
   return clamped;
+}
+
+export function isGreetingsEnabled(guildId: string): boolean {
+  return guildGreetingsEnabled.get(guildId) ?? true;
+}
+
+export function setGreetingsEnabled(guildId: string, enabled: boolean): void {
+  guildGreetingsEnabled.set(guildId, enabled);
 }
 
 function computePcmRms(pcmBuffer: Buffer): number {
   const sampleCount = Math.floor(pcmBuffer.length / 2);
   if (sampleCount === 0) return 0;
   let sumSquares = 0;
-  // Step by 4 samples (8 bytes) for fast RMS estimation
   let sampled = 0;
   for (let i = 0; i + 1 < pcmBuffer.length; i += 8) {
     const sample = pcmBuffer.readInt16LE(i);
@@ -65,10 +80,15 @@ interface GuildVoiceSession {
   channelId: string;
   connection: VoiceConnection;
   player: AudioPlayer;
+  mixer: AudioMixer;
   activeCaptures: Set<string>;
-  isSpeaking: boolean;
-  activeFfmpeg: ChildProcess | null;
-  playbackToken: number;
+  isVoiceSpeaking: boolean;
+  voiceFfmpeg: ChildProcess | null;
+  musicFfmpeg: ChildProcess | null;
+  musicToken: number;
+  voiceToken: number;
+  emptyTimer: NodeJS.Timeout | null;
+  backpressureTimer: NodeJS.Timeout | null;
 }
 
 const sessions = new Map<string, GuildVoiceSession>();
@@ -111,49 +131,81 @@ export function getVoiceSessionInfo(guildId: string): {
   };
 }
 
+/**
+ * Returns true only when J.A.R.V.I.S. himself is speaking (TTS / greetings).
+ * Music playback does NOT block speech capture so users can still issue
+ * voice commands ("OK JARVIS, skip") while music is playing.
+ */
 export function isBotSpeaking(guildId: string): boolean {
   const session = sessions.get(guildId);
   if (!session) return false;
-  return (
-    session.isSpeaking ||
-    session.player.state.status === AudioPlayerStatus.Playing ||
-    session.player.state.status === AudioPlayerStatus.Buffering
-  );
+  return session.isVoiceSpeaking || session.mixer.isVoiceActive();
 }
 
-export function stopPlayback(guildId: string): boolean {
+export function stopMusicPlayback(guildId: string): boolean {
   const session = sessions.get(guildId);
   if (!session) return false;
 
-  const wasSpeaking =
-    isBotSpeaking(guildId) ||
-    session.player.state.status === AudioPlayerStatus.Paused;
-  session.playbackToken += 1;
-  session.isSpeaking = false;
+  const wasPlaying =
+    Boolean(session.musicFfmpeg) ||
+    session.mixer.isMusicActive() ||
+    session.mixer.isMusicPaused();
 
-  if (session.activeFfmpeg && !session.activeFfmpeg.killed) {
-    session.activeFfmpeg.kill("SIGKILL");
-    session.activeFfmpeg = null;
+  session.musicToken += 1;
+  if (session.backpressureTimer) {
+    clearInterval(session.backpressureTimer);
+    session.backpressureTimer = null;
   }
+  if (session.musicFfmpeg && !session.musicFfmpeg.killed) {
+    session.musicFfmpeg.kill("SIGKILL");
+    session.musicFfmpeg = null;
+  }
+  session.mixer.clearMusic();
+  return wasPlaying;
+}
 
-  session.player.stop(true);
+export function stopVoicePlayback(guildId: string): boolean {
+  const session = sessions.get(guildId);
+  if (!session) return false;
+
+  const wasSpeaking = isBotSpeaking(guildId);
+  session.voiceToken += 1;
+  session.isVoiceSpeaking = false;
+  if (session.voiceFfmpeg && !session.voiceFfmpeg.killed) {
+    session.voiceFfmpeg.kill("SIGKILL");
+    session.voiceFfmpeg = null;
+  }
+  session.mixer.clearVoice();
   return wasSpeaking;
+}
+
+export function stopPlayback(guildId: string): boolean {
+  const stoppedMusic = stopMusicPlayback(guildId);
+  const stoppedVoice = stopVoicePlayback(guildId);
+  return stoppedMusic || stoppedVoice;
 }
 
 export function pausePlayback(guildId: string): boolean {
   const session = sessions.get(guildId);
   if (!session) return false;
-  if (session.player.state.status !== AudioPlayerStatus.Playing) return false;
-  return session.player.pause(true);
+  if (!session.mixer.isMusicActive() && !session.musicFfmpeg) return false;
+  if (session.mixer.isMusicPaused()) return false;
+  session.mixer.setMusicPaused(true);
+  return true;
 }
 
 export function resumePlayback(guildId: string): boolean {
   const session = sessions.get(guildId);
   if (!session) return false;
-  if (session.player.state.status !== AudioPlayerStatus.Paused) return false;
-  return session.player.unpause();
+  if (!session.mixer.isMusicPaused()) return false;
+  session.mixer.setMusicPaused(false);
+  return true;
 }
 
+/**
+ * Plays a TTS / announcement MP3 buffer on the voice overlay channel.
+ * Automatically ducks any playing music to ~18% without stopping it!
+ */
 export async function playAudioBuffer(
   guildId: string,
   mp3Buffer: Buffer
@@ -167,9 +219,9 @@ export async function playAudioBuffer(
     throw new Error("ffmpeg-static binary path is unavailable.");
   }
 
-  stopPlayback(guildId);
-  const token = ++session.playbackToken;
-  session.isSpeaking = true;
+  stopVoicePlayback(guildId);
+  const token = ++session.voiceToken;
+  session.isVoiceSpeaking = true;
 
   return new Promise<void>((resolve, reject) => {
     const ffmpeg = spawn(
@@ -191,61 +243,57 @@ export async function playAudioBuffer(
       { stdio: ["pipe", "pipe", "pipe"] }
     );
 
-    session.activeFfmpeg = ffmpeg;
+    session.voiceFfmpeg = ffmpeg;
 
     let settled = false;
     const finish = (err?: Error) => {
       if (settled) return;
       settled = true;
-      if (session.playbackToken === token) {
-        session.isSpeaking = false;
-        if (session.activeFfmpeg === ffmpeg) {
-          session.activeFfmpeg = null;
+      if (session.voiceToken === token) {
+        session.isVoiceSpeaking = false;
+        if (session.voiceFfmpeg === ffmpeg) {
+          session.voiceFfmpeg = null;
         }
       }
-      session.player.off(AudioPlayerStatus.Idle, onIdle);
-      session.player.off("error", onPlayerError);
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
+      if (err) reject(err);
+      else resolve();
     };
 
-    const onIdle = () => finish();
-    const onPlayerError = (err: Error) => {
-      console.error(`[Voice] AudioPlayer error in guild ${guildId}:`, err);
-      finish(err);
-    };
+    ffmpeg.stdout.on("data", (chunk: Buffer) => {
+      if (session.voiceToken !== token) return;
+      session.mixer.pushVoicePcm(chunk);
+    });
+
+    ffmpeg.stdout.on("end", () => {
+      if (session.voiceToken !== token) {
+        finish();
+        return;
+      }
+      session.mixer.setOnVoiceDrained(() => finish());
+    });
 
     ffmpeg.on("error", (err) => {
-      console.error(`[Voice] FFmpeg spawn error:`, err);
+      console.error("[Voice] TTS FFmpeg spawn error:", err);
       finish(err);
     });
 
     ffmpeg.stderr.on("data", (data: Buffer) => {
       const msg = data.toString().trim();
-      if (msg) {
-        console.error(`[Voice] FFmpeg stderr: ${msg}`);
-      }
+      if (msg) console.error(`[Voice] TTS FFmpeg stderr: ${msg}`);
     });
 
     ffmpeg.stdin.on("error", () => {
-      // Ignore EPIPE when playback is interrupted early via /stop
+      // Ignore EPIPE when interrupted
     });
-
-    const resource = createAudioResource(ffmpeg.stdout, {
-      inputType: StreamType.Raw,
-    });
-
-    session.player.once(AudioPlayerStatus.Idle, onIdle);
-    session.player.once("error", onPlayerError);
-    session.player.play(resource);
 
     ffmpeg.stdin.end(mp3Buffer);
   });
 }
 
+/**
+ * Streams a music URL into the mixer's music channel.
+ * Music volume is controlled live by AudioMixer (ducking automatically during speech).
+ */
 export function playAudioUrl(
   guildId: string,
   streamUrl: string,
@@ -265,11 +313,9 @@ export function playAudioUrl(
     return;
   }
 
-  stopPlayback(guildId);
-  const token = ++session.playbackToken;
-  session.isSpeaking = true;
-
-  const volumeScale = (getGuildVolume(guildId) / 100).toFixed(2);
+  stopMusicPlayback(guildId);
+  const token = ++session.musicToken;
+  session.mixer.setMusicVolume(getGuildVolume(guildId));
 
   const ffmpeg = spawn(
     ffmpegStatic as string,
@@ -286,8 +332,6 @@ export function playAudioUrl(
       "-i",
       streamUrl,
       "-vn",
-      "-filter:a",
-      `volume=${volumeScale}`,
       "-f",
       "s16le",
       "-ar",
@@ -299,37 +343,52 @@ export function playAudioUrl(
     { stdio: ["ignore", "pipe", "pipe"] }
   );
 
-  session.activeFfmpeg = ffmpeg;
+  session.musicFfmpeg = ffmpeg;
+
+  // Backpressure controller so long tracks don't buffer unbounded PCM in RAM
+  session.backpressureTimer = setInterval(() => {
+    if (session.musicToken !== token || !ffmpeg.stdout || ffmpeg.killed) return;
+    const buffered = session.mixer.getMusicBufferBytes();
+    if (buffered > MAX_MUSIC_BUFFER_BYTES && !ffmpeg.stdout.isPaused()) {
+      ffmpeg.stdout.pause();
+    } else if (
+      buffered < MAX_MUSIC_BUFFER_BYTES / 2 &&
+      ffmpeg.stdout.isPaused()
+    ) {
+      ffmpeg.stdout.resume();
+    }
+  }, 100);
 
   let settled = false;
   const finish = (err?: Error) => {
     if (settled) return;
     settled = true;
 
-    const wasInterrupted = session.playbackToken !== token;
+    const wasInterrupted = session.musicToken !== token;
     if (!wasInterrupted) {
-      session.isSpeaking = false;
-      if (session.activeFfmpeg === ffmpeg) {
-        session.activeFfmpeg = null;
+      if (session.backpressureTimer) {
+        clearInterval(session.backpressureTimer);
+        session.backpressureTimer = null;
+      }
+      if (session.musicFfmpeg === ffmpeg) {
+        session.musicFfmpeg = null;
       }
     }
 
-    session.player.off(AudioPlayerStatus.Idle, onIdle);
-    session.player.off("error", onPlayerError);
-
     if (wasInterrupted) return;
-    if (err) {
-      callbacks?.onError?.(err);
-    } else {
-      callbacks?.onFinish?.();
-    }
+    if (err) callbacks?.onError?.(err);
+    else callbacks?.onFinish?.();
   };
 
-  const onIdle = () => finish();
-  const onPlayerError = (err: Error) => {
-    console.error(`[Voice] Stream AudioPlayer error in guild ${guildId}:`, err);
-    finish(err);
-  };
+  ffmpeg.stdout.on("data", (chunk: Buffer) => {
+    if (session.musicToken !== token) return;
+    session.mixer.pushMusicPcm(chunk);
+  });
+
+  ffmpeg.stdout.on("end", () => {
+    if (session.musicToken !== token) return;
+    session.mixer.markMusicStreamEnded(() => finish());
+  });
 
   ffmpeg.on("error", (err) => {
     console.error("[Voice] Stream FFmpeg spawn error:", err);
@@ -338,18 +397,8 @@ export function playAudioUrl(
 
   ffmpeg.stderr.on("data", (data: Buffer) => {
     const msg = data.toString().trim();
-    if (msg) {
-      console.error(`[Voice] Stream FFmpeg stderr: ${msg}`);
-    }
+    if (msg) console.error(`[Voice] Stream FFmpeg stderr: ${msg}`);
   });
-
-  const resource = createAudioResource(ffmpeg.stdout, {
-    inputType: StreamType.Raw,
-  });
-
-  session.player.once(AudioPlayerStatus.Idle, onIdle);
-  session.player.once("error", onPlayerError);
-  session.player.play(resource);
 }
 
 export function leaveVoiceChannel(guildId: string): boolean {
@@ -362,7 +411,14 @@ function cleanupSession(guildId: string): void {
   const session = sessions.get(guildId);
   if (!session) return;
 
+  if (session.emptyTimer) {
+    clearTimeout(session.emptyTimer);
+    session.emptyTimer = null;
+  }
+
   stopPlayback(guildId);
+  session.mixer.destroyMixer();
+  session.player.stop(true);
   sessions.delete(guildId);
 
   for (const listener of cleanupListeners) {
@@ -390,7 +446,6 @@ function attachReceiver(
   const { connection, guildId, channelId, activeCaptures } = session;
 
   connection.receiver.speaking.on("start", (userId) => {
-    // Ignore audio while the bot itself is speaking or playing music
     if (isBotSpeaking(guildId)) return;
     if (activeCaptures.has(userId)) return;
 
@@ -431,7 +486,6 @@ function attachReceiver(
 
     decoder.on("error", (err) => {
       if (err.message?.includes("corrupted")) {
-        // Common single-packet artifact during DAVE key transitions
         console.warn(`[Voice] Dropped corrupted Opus packet for user ${userId}`);
       } else {
         console.error(`[Voice] Opus decode error for user ${userId}:`, err);
@@ -450,7 +504,6 @@ function attachReceiver(
         return;
       }
 
-      // Skip silence / quiet mic clicks before calling Whisper (saves RPM & prevents hallucinations)
       const rms = computePcmRms(pcmBuffer);
       if (rms < MIN_SPEECH_RMS) {
         return;
@@ -463,7 +516,7 @@ function attachReceiver(
           if (member.user.bot) return;
           displayName = member.displayName;
         } catch {
-          // Fall back to userId if member fetch fails
+          // Fall back to userId
         }
       }
       const username = resolveMemberName(userId, displayName);
@@ -514,17 +567,28 @@ export async function ensureVoiceConnection(
   });
 
   const player = createAudioPlayer();
+  const mixer = new AudioMixer(getGuildVolume(guildId));
+  const resource = createAudioResource(mixer, {
+    inputType: StreamType.Raw,
+  });
+
   connection.subscribe(player);
+  player.play(resource);
 
   const session: GuildVoiceSession = {
     guildId,
     channelId: voiceChannel.id,
     connection,
     player,
+    mixer,
     activeCaptures: new Set(),
-    isSpeaking: false,
-    activeFfmpeg: null,
-    playbackToken: 0,
+    isVoiceSpeaking: false,
+    voiceFfmpeg: null,
+    musicFfmpeg: null,
+    musicToken: 0,
+    voiceToken: 0,
+    emptyTimer: null,
+    backpressureTimer: null,
   };
   sessions.set(guildId, session);
 
@@ -559,6 +623,66 @@ export function registerVoiceHandlers(
   onSpeech: SpeechHandler
 ): void {
   registeredSpeechHandler = onSpeech;
+
+  // Entrance greetings (ducks music, never stops it) + Auto-leave empty VC (2 min)
+  client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+    const guildId = newState.guild.id;
+    const session = sessions.get(guildId);
+    if (!session) return;
+
+    const botChannel = newState.guild.channels.cache.get(session.channelId);
+    if (!botChannel || !botChannel.isVoiceBased()) return;
+
+    const member = newState.member ?? oldState.member;
+    if (member && !member.user.bot) {
+      const joinedBotChannel =
+        oldState.channelId !== session.channelId &&
+        newState.channelId === session.channelId;
+
+      if (joinedBotChannel && isGreetingsEnabled(guildId)) {
+        const rawName = resolveMemberName(member.id, member.displayName);
+        // Use first name (before parentheses like "Arda (Paşa)" -> "Arda")
+        const shortName = rawName.split(" (")[0].trim();
+        const greeting = `Hoş geldin, ${shortName}.`;
+        try {
+          const mp3 = await synthesizeSpeech(greeting, guildId);
+          if (mp3.length > 0 && sessions.has(guildId)) {
+            await playAudioBuffer(guildId, mp3);
+          }
+        } catch (err) {
+          console.warn("[Voice] Entrance greeting failed:", err);
+        }
+      }
+    }
+
+    // Check if the bot's VC is now empty of humans
+    const humanCount = botChannel.members.filter((m) => !m.user.bot).size;
+    if (humanCount === 0) {
+      if (!session.emptyTimer) {
+        console.log(
+          `[Voice] Channel ${botChannel.name} is empty — leaving in 2 minutes if nobody joins.`
+        );
+        session.emptyTimer = setTimeout(() => {
+          const currentSession = sessions.get(guildId);
+          if (!currentSession) return;
+          const ch = newState.guild.channels.cache.get(currentSession.channelId);
+          const stillEmpty =
+            !ch ||
+            !ch.isVoiceBased() ||
+            ch.members.filter((m) => !m.user.bot).size === 0;
+          if (stillEmpty) {
+            console.log(
+              `[Voice] Auto-leaving empty voice channel in guild ${guildId}.`
+            );
+            cleanupSession(guildId);
+          }
+        }, EMPTY_VC_LEAVE_MS);
+      }
+    } else if (session.emptyTimer) {
+      clearTimeout(session.emptyTimer);
+      session.emptyTimer = null;
+    }
+  });
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;

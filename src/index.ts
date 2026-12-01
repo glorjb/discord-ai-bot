@@ -4,6 +4,7 @@ import {
   EmbedBuilder,
   Events,
   GatewayIntentBits,
+  GuildMember,
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
@@ -19,7 +20,9 @@ import {
   removeMemory,
   setGuildVoice,
   setWakeWord,
+  synthesizeSpeech,
 } from "./ai";
+import { startDashboardApi } from "./api/server";
 import { isBotAdmin, resolveMemberName } from "./config";
 import {
   getNowPlaying,
@@ -28,17 +31,21 @@ import {
 } from "./music";
 import { registerTextHandlers, textSlashCommands } from "./text";
 import {
+  ensureVoiceConnection,
+  getGuildVolume,
   getVoiceSessionInfo,
   isBotSpeaking,
+  isGreetingsEnabled,
   playAudioBuffer,
   registerVoiceHandlers,
+  setGreetingsEnabled,
   voiceSlashCommands,
 } from "./voice";
 
 const wakewordCommand = new SlashCommandBuilder()
   .setName("wakeword")
   .setDescription(
-    "Toggle or configure the wake word required for voice replies"
+    "Toggle or configure the wake word required for voice replies (admins only)"
   )
   .addStringOption((option) =>
     option
@@ -51,13 +58,33 @@ const wakewordCommand = new SlashCommandBuilder()
 
 const voiceSelectCommand = new SlashCommandBuilder()
   .setName("voice")
-  .setDescription("Change the bot's Edge TTS voice for this server")
+  .setDescription("Change the bot's Edge TTS voice for this server (admins only)")
   .addStringOption((option) =>
     option
       .setName("name")
-      .setDescription("Choose a neural voice")
+      .setDescription("Choose a neural voice (or Auto to match reply language)")
       .setRequired(true)
       .addChoices(...AVAILABLE_TTS_VOICES)
+  );
+
+const sayCommand = new SlashCommandBuilder()
+  .setName("say")
+  .setDescription("Make J.A.R.V.I.S. speak a message in voice chat (admins only)")
+  .addStringOption((option) =>
+    option
+      .setName("text")
+      .setDescription("What J.A.R.V.I.S. should say aloud")
+      .setRequired(true)
+  );
+
+const greetingsCommand = new SlashCommandBuilder()
+  .setName("greetings")
+  .setDescription("Toggle VC arrival announcements on/off (admins only)")
+  .addBooleanOption((option) =>
+    option
+      .setName("enabled")
+      .setDescription("Enable or disable entrance announcements")
+      .setRequired(false)
   );
 
 const statusCommand = new SlashCommandBuilder()
@@ -104,6 +131,8 @@ const allSlashCommands = [
   ...textSlashCommands,
   wakewordCommand,
   voiceSelectCommand,
+  sayCommand,
+  greetingsCommand,
   statusCommand,
   memoryCommand,
 ];
@@ -135,6 +164,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (err) {
     console.error("[Bot] Failed to register slash commands:", err);
   }
+
+  startDashboardApi(client);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -222,6 +253,72 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
+  if (interaction.commandName === "say") {
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You don't have permission to use `/say`.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!interaction.guild || !(interaction.member instanceof GuildMember)) {
+      await interaction.reply({
+        content: "This command can only be used in a server.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const text = interaction.options.getString("text", true).trim();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    try {
+      const voiceInfo = getVoiceSessionInfo(interaction.guild.id);
+      if (!voiceInfo.connected) {
+        const vc = interaction.member.voice.channel;
+        if (!vc) {
+          await interaction.editReply(
+            "Join a voice channel first (or have J.A.R.V.I.S. already in one)."
+          );
+          return;
+        }
+        await ensureVoiceConnection(client, vc);
+      }
+
+      const mp3 = await synthesizeSpeech(text, interaction.guild.id);
+      if (mp3.length > 0) {
+        await playAudioBuffer(interaction.guild.id, mp3);
+      }
+      await interaction.editReply(`Spoke in VC: "${text}"`);
+    } catch (err) {
+      console.error("[Bot] /say error:", err);
+      await interaction.editReply("Failed to speak that message in VC.");
+    }
+    return;
+  }
+
+  if (interaction.commandName === "greetings") {
+    if (!isBotAdmin(interaction.user.id)) {
+      await interaction.reply({
+        content: "You don't have permission to change VC greetings.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!interaction.guildId) return;
+    const explicit = interaction.options.getBoolean("enabled");
+    const next =
+      explicit !== null ? explicit : !isGreetingsEnabled(interaction.guildId);
+    setGreetingsEnabled(interaction.guildId, next);
+    await interaction.reply({
+      content: `VC arrival greetings **${next ? "enabled" : "disabled"}**.`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
   if (interaction.commandName === "status") {
     const guildId = interaction.guildId ?? "";
     const voiceInfo = guildId
@@ -236,7 +333,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
-      .setTitle("Bot Status")
+      .setTitle("J.A.R.V.I.S. Status")
       .addFields(
         {
           name: "Uptime",
@@ -257,14 +354,26 @@ client.on(Events.InteractionCreate, async (interaction) => {
           inline: true,
         },
         {
+          name: "Volume",
+          value: guildId ? `${getGuildVolume(guildId)}%` : "35%",
+          inline: true,
+        },
+        {
+          name: "VC Greetings",
+          value: guildId && isGreetingsEnabled(guildId) ? "On" : "Off",
+          inline: true,
+        },
+        {
           name: "Voice Channel",
-          value: voiceInfo.connected ? `<#${voiceInfo.channelId}>` : "Not connected",
+          value: voiceInfo.connected
+            ? `<#${voiceInfo.channelId}>`
+            : "Not connected",
           inline: true,
         },
         {
           name: "Now Playing",
           value: nowPlaying ? nowPlaying.title : "None",
-          inline: true,
+          inline: false,
         }
       );
 

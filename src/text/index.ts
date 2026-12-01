@@ -12,9 +12,11 @@ import {
   generateImage,
   generateReply,
   getChannelPersona,
+  searchWebAndAnswer,
   setChannelPersona,
   summarizeConversation,
   type ImageAspectRatio,
+  type ImageAttachmentInput,
 } from "../ai";
 import { isBotAdmin, resolveMemberName } from "../config";
 import { clearMusicQueue } from "../music";
@@ -26,6 +28,7 @@ import {
 
 const AUTO_REPLY_CHANNEL_NAME = "bot-test";
 const DISCORD_MAX_MESSAGE_LENGTH = 2000;
+const MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024;
 
 const JOIN_VC_PATTERN =
   /^(?:(?:please|pls|lütfen|lutfen|hadi|jarvis|ok jarvis)[,\s]+)*(?:(?:come|join|hop in|get in)(?:\s+(?:to|into|in))?(?:\s+(?:the\s+)?(?:vc|voice|voice chat|voice channel|call))?|(?:vc(?:'?ye|ye|e)?|ses(?:e|li(?:ye)?|li sohbete|li kanala)?|voice(?:\s*chat)?(?:'?e|e)?|odaya|kanala)\s+(?:gel(?:ir\s*misin|sene)?|katıl(?:ır\s*mısın)?|gir(?:er\s*misin)?)|(?:gel(?:ir\s*misin|sene)?)\s+(?:vc(?:'?ye|ye|e)?|ses(?:e|li(?:ye)?|li sohbete)?|voice(?:\s*chat)?)|gel|sese gel|vc gel|ven(?:\s+al\s+(?:canal|voz|vc))?|vieni(?:\s+in\s+(?:vocale|vc))?)[?!.\s]*$/i;
@@ -108,9 +111,36 @@ async function tryHandleNaturalVoiceAction(
   return false;
 }
 
+async function extractImageAttachments(
+  message: Message
+): Promise<ImageAttachmentInput[]> {
+  const images: ImageAttachmentInput[] = [];
+  for (const attachment of message.attachments.values()) {
+    if (images.length >= 3) break;
+    const contentType = attachment.contentType ?? "";
+    if (!contentType.startsWith("image/")) continue;
+    if (attachment.size > MAX_VISION_IMAGE_BYTES) continue;
+
+    try {
+      const res = await fetch(attachment.url, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      images.push({
+        mimeType: contentType.split(";")[0],
+        dataBase64: buf.toString("base64"),
+      });
+    } catch {
+      // Skip failed attachment download
+    }
+  }
+  return images;
+}
+
 export const resetCommand = new SlashCommandBuilder()
   .setName("reset")
-  .setDescription("Clear the AI conversation memory for this channel");
+  .setDescription("Clear the AI conversation memory for this channel (admins only)");
 
 export const imagineCommand = new SlashCommandBuilder()
   .setName("imagine")
@@ -133,6 +163,20 @@ export const imagineCommand = new SlashCommandBuilder()
       )
   );
 
+export const searchCommand = new SlashCommandBuilder()
+  .setName("search")
+  .setDescription("Search the live web and answer with up-to-date information")
+  .addStringOption((opt) =>
+    opt
+      .setName("query")
+      .setDescription("What do you want J.A.R.V.I.S. to look up?")
+      .setRequired(true)
+  );
+
+export const featuresCommand = new SlashCommandBuilder()
+  .setName("features")
+  .setDescription("List all J.A.R.V.I.S. features and slash commands");
+
 export const personaCommand = new SlashCommandBuilder()
   .setName("persona")
   .setDescription("Set or view a custom AI personality for this channel")
@@ -140,7 +184,7 @@ export const personaCommand = new SlashCommandBuilder()
     opt
       .setName("prompt")
       .setDescription(
-        'Personality instructions, or "reset" to restore default (omit to view)'
+        'Personality instructions, or "reset" to restore default (admins only)'
       )
       .setRequired(false)
   );
@@ -151,7 +195,9 @@ export const summarizeCommand = new SlashCommandBuilder()
   .addIntegerOption((opt) =>
     opt
       .setName("count")
-      .setDescription("Number of recent messages to summarize (5-100, default 25)")
+      .setDescription(
+        "Number of recent messages to summarize (5-100, default 25)"
+      )
       .setMinValue(5)
       .setMaxValue(100)
       .setRequired(false)
@@ -160,6 +206,8 @@ export const summarizeCommand = new SlashCommandBuilder()
 export const textSlashCommands = [
   resetCommand,
   imagineCommand,
+  searchCommand,
+  featuresCommand,
   personaCommand,
   summarizeCommand,
 ];
@@ -200,6 +248,52 @@ function splitForDiscord(text: string): string[] {
   return chunks;
 }
 
+function buildFeaturesEmbed(): EmbedBuilder {
+  return new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle("J.A.R.V.I.S. Capabilities & Commands")
+    .setDescription(
+      "Here is everything I can assist with across text and voice channels."
+    )
+    .addFields(
+      {
+        name: "Live Voice AI (DAVE E2EE)",
+        value: [
+          "- `/join`, `/leave`, `/stop` (or say *come* / *sese gel* / *sesten çık* in chat)",
+          "- Wake word **`OK JARVIS`** with a **20-second** follow-up window",
+          "- Auto-language native voice (Turkish, English, Spanish, Italian)",
+          "- Smoothly ducks music while speaking or announcing VC arrivals",
+          "- Auto-leaves after 2 minutes in an empty voice channel",
+        ].join("\n"),
+      },
+      {
+        name: "Music Player",
+        value: [
+          "- `/play <query|url|playlist>` — 3-song picker, YouTube playlists (up to 50), or direct audio URLs",
+          "- `/skip` — Majority vote of undeafened VC members",
+          "- `/queue`, `/pause`, `/resume`, `/volume <1-100>`",
+          "- Interactive **Pause / Vote Skip / Loop / Stop** buttons",
+          "- Hands-free voice commands: *OK JARVIS, play / skip / pause / resume / volume*",
+        ].join("\n"),
+      },
+      {
+        name: "AI, Vision & Utilities",
+        value: [
+          "- `@mention`, reply, or chat in `#bot-test` (supports attached images/screenshots via Vision)",
+          "- `/search <query>` — Live web search",
+          "- `/imagine <prompt> [aspect]` — Free AI image generation",
+          "- `/summarize [count]` — Summarize text channels (text only)",
+          "- `/features`, `/status`, `/memory list`, `/persona` (view)",
+        ].join("\n"),
+      },
+      {
+        name: "Admin-Only Controls",
+        value:
+          "`/say`, `/memory add|remove|clear`, `/persona <prompt>`, `/wakeword`, `/voice`, `/greetings`, `/reset`, plus built-in Control Panel API.",
+      }
+    );
+}
+
 export function registerTextHandlers(client: Client): void {
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
@@ -214,15 +308,18 @@ export function registerTextHandlers(client: Client): void {
       ? stripBotMention(message.content, client.user.id)
       : message.content.trim();
 
-    if (!prompt) return;
+    const images = await extractImageAttachments(message);
+    if (!prompt && images.length === 0) return;
 
     try {
-      const handledAction = await tryHandleNaturalVoiceAction(
-        client,
-        message,
-        prompt
-      );
-      if (handledAction) return;
+      if (prompt) {
+        const handledAction = await tryHandleNaturalVoiceAction(
+          client,
+          message,
+          prompt
+        );
+        if (handledAction) return;
+      }
 
       if ("sendTyping" in message.channel) {
         await message.channel.sendTyping();
@@ -231,7 +328,9 @@ export function registerTextHandlers(client: Client): void {
       const fallbackName =
         message.member?.displayName ?? message.author.username;
       const username = resolveMemberName(message.author.id, fallbackName);
-      const reply = await generateReply(message.channelId, username, prompt);
+      const reply = await generateReply(message.channelId, username, prompt, {
+        images: images.length > 0 ? images : undefined,
+      });
 
       if (!reply) return;
 
@@ -249,13 +348,37 @@ export function registerTextHandlers(client: Client): void {
           "Sorry, I ran into an error generating a response. Please try again."
         );
       } catch {
-        // Ignore follow-up reply failures (e.g. missing permissions)
+        // Ignore follow-up reply failures
       }
     }
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === "features") {
+      await interaction.reply({ embeds: [buildFeaturesEmbed()] });
+      return;
+    }
+
+    if (interaction.commandName === "search") {
+      const query = interaction.options.getString("query", true);
+      await interaction.deferReply();
+      try {
+        const answer = await searchWebAndAnswer(query, interaction.channelId);
+        const embed = new EmbedBuilder()
+          .setColor(0x5865f2)
+          .setTitle(`Web Search: ${query.slice(0, 200)}`)
+          .setDescription(answer.slice(0, 4096));
+        await interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error("[Text] /search error:", err);
+        await interaction.editReply(
+          "I was unable to complete that web search. Please try again."
+        );
+      }
+      return;
+    }
 
     if (interaction.commandName === "reset") {
       if (!isBotAdmin(interaction.user.id)) {
@@ -313,7 +436,7 @@ export function registerTextHandlers(client: Client): void {
         await interaction.reply({
           content: current
             ? `Current persona for this channel:\n> ${current}`
-            : "This channel is using the **default** assistant persona.",
+            : "This channel is using the **default** J.A.R.V.I.S. persona.",
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -330,13 +453,15 @@ export function registerTextHandlers(client: Client): void {
       if (["reset", "default", "off", "clear"].includes(prompt.toLowerCase())) {
         setChannelPersona(interaction.channelId, null);
         await interaction.reply(
-          "Restored the **default** AI persona for this channel."
+          "Restored the **default** J.A.R.V.I.S. persona for this channel."
         );
         return;
       }
 
       setChannelPersona(interaction.channelId, prompt);
-      await interaction.reply(`Updated AI persona for this channel:\n> ${prompt}`);
+      await interaction.reply(
+        `Updated AI persona for this channel:\n> ${prompt}`
+      );
       return;
     }
 
@@ -347,7 +472,8 @@ export function registerTextHandlers(client: Client): void {
         !("messages" in interaction.channel)
       ) {
         await interaction.reply({
-          content: "`/summarize` only works in text channels (not voice channels).",
+          content:
+            "`/summarize` only works in text channels (not voice channels).",
           flags: MessageFlags.Ephemeral,
         });
         return;

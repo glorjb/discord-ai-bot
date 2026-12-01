@@ -1,12 +1,13 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
-const DEFAULT_VOICE = "en-US-AndrewNeural";
+const DEFAULT_VOICE_MODE = "auto";
 
 export const AVAILABLE_TTS_VOICES = [
+  { name: "Auto (Match Reply Language)", value: "auto" },
+  { name: "Ryan (UK Male - J.A.R.V.I.S.)", value: "en-GB-RyanNeural" },
   { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
   { name: "Aria (US Female)", value: "en-US-AriaNeural" },
   { name: "Sonia (UK Female)", value: "en-GB-SoniaNeural" },
-  { name: "Ryan (UK Male)", value: "en-GB-RyanNeural" },
   { name: "Ahmet (TR Male)", value: "tr-TR-AhmetNeural" },
   { name: "Emel (TR Female)", value: "tr-TR-EmelNeural" },
   { name: "Alvaro (ES Male)", value: "es-ES-AlvaroNeural" },
@@ -19,11 +20,45 @@ export function getGuildVoice(guildId?: string): string {
   if (guildId && guildVoices.has(guildId)) {
     return guildVoices.get(guildId)!;
   }
-  return process.env.TTS_VOICE || DEFAULT_VOICE;
+  return process.env.TTS_VOICE?.trim() || DEFAULT_VOICE_MODE;
 }
 
 export function setGuildVoice(guildId: string, voice: string): void {
   guildVoices.set(guildId, voice);
+}
+
+function detectVoiceForText(text: string): string {
+  // Turkish-specific letters or common Turkish words
+  if (
+    /[çğıöşüİÇĞÖŞÜ]/.test(text) ||
+    /\b(?:merhaba|selam|nasılsın|nasilsin|teşekkür|tesekkur|elbette|anlaşıldı|anlasildi|hoş\s*geldin|hos\s*geldin|tamam|efendim|şarkı|sarki|müzik|muzik|başkenti|baskenti)\b/i.test(
+      text
+    )
+  ) {
+    return "tr-TR-AhmetNeural";
+  }
+
+  // Spanish cues
+  if (
+    /[ñ¿¡]/.test(text) ||
+    /\b(?:hola|gracias|buenos|buenas|claro|entendido|canción|música|cómo|qué)\b/i.test(
+      text
+    )
+  ) {
+    return "es-ES-AlvaroNeural";
+  }
+
+  // Italian cues
+  if (
+    /\b(?:ciao|grazie|prego|benvenuto|certamente|canzone|musica|buongiorno|buonasera|capito)\b/i.test(
+      text
+    )
+  ) {
+    return "it-IT-DiegoNeural";
+  }
+
+  // Default to British male J.A.R.V.I.S. voice for English
+  return "en-GB-RyanNeural";
 }
 
 function escapeXml(text: string): string {
@@ -44,7 +79,12 @@ export async function synthesizeSpeech(
     return Buffer.alloc(0);
   }
 
-  const voice = getGuildVoice(guildId);
+  const configured = getGuildVoice(guildId);
+  const voice =
+    configured.toLowerCase() === "auto"
+      ? detectVoiceForText(cleaned)
+      : configured;
+
   const tts = new MsEdgeTTS();
 
   try {

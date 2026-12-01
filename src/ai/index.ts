@@ -1,4 +1,11 @@
 import type { SpeechHandler, VoiceUtterance } from "../types";
+import {
+  clearMusicQueue,
+  playTrackByQuery,
+  setMusicPausedState,
+  skipTrackNow,
+} from "../music";
+import { getGuildVolume, setGuildVolume, stopMusicPlayback } from "../voice";
 import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
@@ -10,6 +17,8 @@ export {
   setChannelPersona,
   getChannelPersona,
   summarizeConversation,
+  searchWebAndAnswer,
+  type ImageAttachmentInput,
 } from "./llm";
 export {
   synthesizeSpeech,
@@ -30,8 +39,25 @@ export const DEFAULT_WAKE_WORD = "OK JARVIS";
 const CONVERSATION_WINDOW_MS = 20_000;
 
 const guildWakeWords = new Map<string, string | null>();
-// Tracks active follow-up window per (guildId:userId) so users don't have to repeat "OK JARVIS" every turn
 const activeConversations = new Map<string, number>();
+
+export interface VoiceEventPayload {
+  guildId: string;
+  username: string;
+  transcript: string;
+  reply: string;
+  sttMs: number;
+  llmMs: number;
+  ttsMs: number;
+}
+
+const voiceEventListeners: Array<(ev: VoiceEventPayload) => void> = [];
+
+export function onVoiceUtteranceProcessed(
+  listener: (ev: VoiceEventPayload) => void
+): void {
+  voiceEventListeners.push(listener);
+}
 
 const END_CONVERSATION_PATTERN =
   /^(?:thanks?|thank you|goodbye|bye|see you|teşekkür(?:ler| ederim)?|sağ\s*ol|eyvallah|görüşürüz|tamam\s+sağ\s*ol|gracias|adiós|grazie|ciao)[.!?\s]*$/i;
@@ -117,6 +143,135 @@ function matchWakeWord(transcript: string, wakeWord: string): string | null {
   return stripped.length > 0 ? stripped : transcript;
 }
 
+/**
+ * Hands-free voice commands for music playback ("play ...", "skip", "pause", "resume", "volume 50").
+ * Returns a short confirmation reply if handled, or null to fall through to LLM.
+ */
+async function tryHandleVoiceMusicCommand(
+  utterance: VoiceUtterance,
+  prompt: string
+): Promise<string | null> {
+  const cleaned = prompt.trim();
+  const isTurkish = /[çğıöşüİ]|(?:çal|cal|aç|ac|geç|gec|durdur|devam|sesi|müziği|muzigi|kıs|kis)/i.test(
+    cleaned
+  );
+
+  // Volume: "volume 50" / "sesi 50 yap" / "sesi kıs" / "sesi aç"
+  const volNumMatch =
+    cleaned.match(/(?:volume|sesi?|ses)\s+(?:to\s+)?(\d{1,3})\s*%?/i) ??
+    cleaned.match(/(?:yüzde|yuzde)\s+(\d{1,3})/i);
+  if (volNumMatch) {
+    const updated = setGuildVolume(utterance.guildId, Number(volNumMatch[1]));
+    return isTurkish
+      ? `Ses seviyesi yüzde ${updated} olarak ayarlandı.`
+      : `Volume set to ${updated} percent.`;
+  }
+  if (/^(?:sesi kıs|sesi kis|turn down|quieter|volume down)[.!?\s]*$/i.test(cleaned)) {
+    const updated = setGuildVolume(
+      utterance.guildId,
+      getGuildVolume(utterance.guildId) - 15
+    );
+    return isTurkish
+      ? `Sesi yüzde ${updated} seviyesine kıstım.`
+      : `Lowered volume to ${updated} percent.`;
+  }
+  if (/^(?:sesi aç|sesi ac|turn up|louder|volume up)[.!?\s]*$/i.test(cleaned)) {
+    const updated = setGuildVolume(
+      utterance.guildId,
+      getGuildVolume(utterance.guildId) + 15
+    );
+    return isTurkish
+      ? `Sesi yüzde ${updated} seviyesine çıkardım.`
+      : `Raised volume to ${updated} percent.`;
+  }
+
+  // Pause
+  if (
+    /^(?:pause(?:\s+(?:the\s+)?music)?|müziği duraklat|muzigi duraklat|duraklat|müziği durdur|muzigi durdur)[.!?\s]*$/i.test(
+      cleaned
+    )
+  ) {
+    const ok = setMusicPausedState(utterance.guildId, true);
+    return ok
+      ? isTurkish
+        ? "Müzik duraklatıldı."
+        : "Music paused."
+      : isTurkish
+        ? "Şu an çalan bir müzik yok."
+        : "Nothing is currently playing.";
+  }
+
+  // Resume
+  if (
+    /^(?:resume(?:\s+(?:the\s+)?music)?|devam et|müziğe devam|muzige devam|devam)[.!?\s]*$/i.test(
+      cleaned
+    )
+  ) {
+    const ok = setMusicPausedState(utterance.guildId, false);
+    return ok
+      ? isTurkish
+        ? "Müziğe devam ediyorum."
+        : "Resuming playback."
+      : isTurkish
+        ? "Duraklatılmış bir müzik yok."
+        : "Playback is not paused.";
+  }
+
+  // Stop music
+  if (
+    /^(?:stop(?:\s+(?:the\s+)?music)?|müziği kapat|muzigi kapat|kapat)[.!?\s]*$/i.test(
+      cleaned
+    )
+  ) {
+    stopMusicPlayback(utterance.guildId);
+    clearMusicQueue(utterance.guildId);
+    return isTurkish ? "Müzik durduruldu." : "Music stopped.";
+  }
+
+  // Skip
+  if (
+    /^(?:skip(?:\s+(?:this\s+)?(?:song|track))?|next(?:\s+(?:song|track))?|şarkıyı geç|sarkiyi gec|geç|gec|sonraki şarkı|sonraki sarki)[.!?\s]*$/i.test(
+      cleaned
+    )
+  ) {
+    const skipped = await skipTrackNow(utterance.guildId);
+    return skipped
+      ? isTurkish
+        ? "Anlaşıldı, sıradaki parçaya geçiyorum."
+        : "Understood. Skipping to the next track."
+      : isTurkish
+        ? "Şu an çalan bir parça yok."
+        : "Nothing is currently playing.";
+  }
+
+  // Play: "play <song>" or "<song> çal" / "<song> aç"
+  const playEnMatch = cleaned.match(/^play\s+(.+)$/i);
+  const playTrMatch = cleaned.match(/^(.+?)\s+(?:çal|cal|aç|ac)(?:ar\s*mısın|sana)?[.!?\s]*$/i);
+  const songQuery = (playEnMatch?.[1] ?? playTrMatch?.[1])?.trim();
+
+  if (songQuery && songQuery.length >= 2) {
+    const result = await playTrackByQuery(
+      utterance.guildId,
+      songQuery,
+      utterance.username
+    );
+    if (result) {
+      return isTurkish
+        ? result.startedNow
+          ? `Elbette, ${result.track.title} çalıyorum.`
+          : `${result.track.title} sıraya eklendi.`
+        : result.startedNow
+          ? `Right away. Playing ${result.track.title}.`
+          : `Added ${result.track.title} to the queue.`;
+    }
+    return isTurkish
+      ? "Bu parçayı bulamadım."
+      : "I could not find that track.";
+  }
+
+  return null;
+}
+
 export const handleVoiceUtterance: SpeechHandler = async (
   utterance: VoiceUtterance
 ): Promise<Buffer | null> => {
@@ -166,12 +321,12 @@ export const handleVoiceUtterance: SpeechHandler = async (
     }
 
     const llmStart = performance.now();
-    const reply = await generateReply(
-      utterance.channelId,
-      utterance.username,
-      prompt,
-      { fastVoice: true }
-    );
+    const musicReply = await tryHandleVoiceMusicCommand(utterance, prompt);
+    const reply =
+      musicReply ??
+      (await generateReply(utterance.channelId, utterance.username, prompt, {
+        fastVoice: true,
+      }));
     const llmMs = Math.round(performance.now() - llmStart);
 
     if (!reply) {
@@ -186,14 +341,32 @@ export const handleVoiceUtterance: SpeechHandler = async (
     const ttsMs = Math.round(performance.now() - ttsStart);
     const totalMs = Math.round(performance.now() - totalStart);
 
-    // Refresh window after reply is ready so the 20s timer starts when J.A.R.V.I.S. finishes answering
-    if (activeWakeWord && hasActiveConversation(utterance.guildId, utterance.userId)) {
+    if (
+      activeWakeWord &&
+      hasActiveConversation(utterance.guildId, utterance.userId)
+    ) {
       refreshConversation(utterance.guildId, utterance.userId);
     }
 
     console.log(
       `[AI] TTS (${ttsMs}ms, ${audioBuffer.length} bytes) | Total: ${totalMs}ms`
     );
+
+    for (const listener of voiceEventListeners) {
+      try {
+        listener({
+          guildId: utterance.guildId,
+          username: utterance.username,
+          transcript,
+          reply,
+          sttMs,
+          llmMs,
+          ttsMs,
+        });
+      } catch {
+        // ignore
+      }
+    }
 
     return audioBuffer.length > 0 ? audioBuffer : null;
   } catch (err) {
