@@ -19,11 +19,19 @@ export {
 } from "./tts";
 export { generateImage, type ImageAspectRatio } from "./image";
 
+export const DEFAULT_WAKE_WORD = "OK JARVIS";
+
 const guildWakeWords = new Map<string, string | null>();
 
 function getDefaultWakeWord(): string | null {
   const envWord = process.env.WAKE_WORD?.trim();
-  return envWord && envWord.length > 0 ? envWord : null;
+  if (!envWord) {
+    return DEFAULT_WAKE_WORD;
+  }
+  if (["off", "none", "disable"].includes(envWord.toLowerCase())) {
+    return null;
+  }
+  return envWord;
 }
 
 export function getWakeWord(guildId: string): string | null {
@@ -42,14 +50,29 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function buildWakeWordPattern(wakeWord: string): string {
+  return wakeWord
+    .trim()
+    .split(/\s+/)
+    .map((token) => {
+      const lower = token.toLowerCase();
+      if (lower === "ok" || lower === "okay") {
+        return "(?:o\\.?k\\.?|okay)";
+      }
+      return escapeRegExp(token);
+    })
+    .join("[\\s,.:;!?-]+");
+}
+
 function matchWakeWord(transcript: string, wakeWord: string): string | null {
-  const pattern = new RegExp(`\\b${escapeRegExp(wakeWord)}\\b`, "i");
+  const core = buildWakeWordPattern(wakeWord);
+  const pattern = new RegExp(`\\b${core}\\b`, "i");
   if (!pattern.test(transcript)) {
     return null;
   }
 
   const leadingPattern = new RegExp(
-    `^(?:hey\\s+|ok\\s+|okay\\s+)?${escapeRegExp(wakeWord)}[,:!?.\\s]*`,
+    `^(?:hey[\\s,]+)?${core}[,:!?.\\s]*`,
     "i"
   );
   const stripped = transcript.replace(leadingPattern, "").trim();

@@ -9,6 +9,7 @@ import {
 } from "discord.js";
 import {
   AVAILABLE_TTS_VOICES,
+  DEFAULT_WAKE_WORD,
   getGuildVoice,
   getWakeWord,
   handleVoiceUtterance,
@@ -119,8 +120,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
           flags: MessageFlags.Ephemeral,
         });
       } else {
+        const envWord = process.env.WAKE_WORD?.trim();
         const fallback =
-          process.env.WAKE_WORD?.trim() || client.user?.username || "assistant";
+          envWord && !["off", "none", "disable"].includes(envWord.toLowerCase())
+            ? envWord
+            : DEFAULT_WAKE_WORD;
         setWakeWord(interaction.guildId, fallback);
         await interaction.reply({
           content: `Wake word **enabled**: say **"${fallback}"** to trigger voice replies.`,
