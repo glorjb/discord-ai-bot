@@ -229,9 +229,9 @@ async function tryHandleVoiceMusicCommand(
         : "Playback is not paused.";
   }
 
-  // Leave voice channel hands-free ("sesten çık", "sesli/sessiz sohbetten çık", "çık çık", "leave")
+  // Leave voice channel hands-free ("sesten çık", "voice chatten çıkar mısın", "çık çık", "leave")
   if (
-    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten)\s+(?:çık|cik|ayrıl|ayril)|^(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
+    /(?:(?:ses(?:ten|liden|li\s+sohbetten|siz\s+sohbetten)|odadan|kanaldan|vc(?:'?den|den)?|sohbetten|voice[^\s]*)\s+(?:çık|cik|ayrıl|ayril)(?:ar\s*mısın|ar\s*misin|sana)?|^(?:çık|cik)(?:\s+(?:çık|cik))?$|^(?:leave|disconnect)(?:\s+(?:vc|voice|the\s+call))?$)/i.test(
       cleaned
     )
   ) {

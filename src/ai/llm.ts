@@ -191,14 +191,14 @@ async function runProvider(
     return await generateWithGemini(messages, systemInstruction, options.images);
   }
 
-  // Live VC goes straight to Groq's fast model (~300-500ms)
+  // Live VC goes straight to Groq's fast model (~300-500ms); 512 tokens leaves room for reasoning + full reply
   if (options?.fastVoice && process.env.GROQ_API_KEY) {
     try {
       return await generateWithGroq(
         messages,
         systemInstruction,
         GROQ_VOICE_MODEL,
-        160
+        512
       );
     } catch (err) {
       console.warn(

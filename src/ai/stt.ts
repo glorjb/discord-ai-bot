@@ -92,13 +92,14 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
   const language = process.env.STT_LANGUAGE?.trim() || undefined;
+  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
   const wakeHint = process.env.WAKE_WORD?.trim()
-    ? `${process.env.WAKE_WORD.trim()}, Hey Jarvis`
-    : "OK JARVIS, Hey Jarvis";
+    ? `${process.env.WAKE_WORD.trim()}, Hey Jarvis, voice chat, VC, sesten çık, şarkı çal`
+    : "OK JARVIS, Hey Jarvis, voice chat, VC, sesten çık, şarkı çal";
 
   const response = (await groq.audio.transcriptions.create({
     file,
-    model: "whisper-large-v3-turbo",
+    model: sttModel,
     response_format: "verbose_json",
     temperature: 0,
     ...(language ? { language } : {}),
@@ -113,14 +114,14 @@ export async function transcribeAudio(wavBuffer: Buffer): Promise<string> {
     }
   }
 
-  // Drop segments where Whisper itself says it's likely non-speech/silence
+  // Drop segments where Whisper itself says it's almost certainly silence/noise
   if (response.segments && response.segments.length > 0) {
     const avgNoSpeech =
       response.segments.reduce(
         (sum, seg) => sum + (seg.no_speech_prob ?? 0),
         0
       ) / response.segments.length;
-    if (avgNoSpeech > 0.7) {
+    if (avgNoSpeech > 0.88) {
       return "";
     }
   }

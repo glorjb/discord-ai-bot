@@ -1,13 +1,15 @@
+import Groq from "groq-sdk";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 const DEFAULT_VOICE_MODE = "auto";
 
 export const AVAILABLE_TTS_VOICES = [
   { name: "Auto (Match Reply Language)", value: "auto" },
+  { name: "Orpheus Daniel (Ultra-Realistic EN)", value: "orpheus:daniel" },
+  { name: "Orpheus Troy (Ultra-Realistic EN)", value: "orpheus:troy" },
   { name: "Ryan (UK Male - J.A.R.V.I.S.)", value: "en-GB-RyanNeural" },
   { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
   { name: "Aria (US Female)", value: "en-US-AriaNeural" },
-  { name: "Sonia (UK Female)", value: "en-GB-SoniaNeural" },
   { name: "Ahmet (TR Male)", value: "tr-TR-AhmetNeural" },
   { name: "Emel (TR Female)", value: "tr-TR-EmelNeural" },
   { name: "Alvaro (ES Male)", value: "es-ES-AlvaroNeural" },
@@ -15,6 +17,16 @@ export const AVAILABLE_TTS_VOICES = [
 ] as const;
 
 const guildVoices = new Map<string, string>();
+let groqClient: Groq | null = null;
+let orpheusDisabled = false;
+
+function getGroqClient(): Groq | null {
+  if (!process.env.GROQ_API_KEY) return null;
+  if (!groqClient) {
+    groqClient = new Groq({ apiKey: process.env.GROQ_API_KEY });
+  }
+  return groqClient;
+}
 
 export function getGuildVoice(guildId?: string): string {
   if (guildId && guildVoices.has(guildId)) {
@@ -27,38 +39,36 @@ export function setGuildVoice(guildId: string, voice: string): void {
   guildVoices.set(guildId, voice);
 }
 
-function detectVoiceForText(text: string): string {
-  // Turkish-specific letters or common Turkish words
+type DetectedLang = "tr" | "es" | "it" | "en";
+
+function detectLanguage(text: string): DetectedLang {
   if (
     /[çğıöşüİÇĞÖŞÜ]/.test(text) ||
     /\b(?:merhaba|selam|nasilsin|tesekkur|elbette|anlasildi|hos\s*geldin|tamam|efendim|buyurun|sarki|muzik|baskenti|bir|ben|sen|siz|evet|hayir|lutfen|guzel|oldu|degil|yok|var|kanka|nasil)\b/i.test(
       text
     )
   ) {
-    return "tr-TR-AhmetNeural";
+    return "tr";
   }
 
-  // Spanish cues
   if (
     /[ñ¿¡]/.test(text) ||
     /\b(?:hola|gracias|buenos|buenas|claro|entendido|canción|música|cómo|qué)\b/i.test(
       text
     )
   ) {
-    return "es-ES-AlvaroNeural";
+    return "es";
   }
 
-  // Italian cues
   if (
     /\b(?:ciao|grazie|prego|benvenuto|certamente|canzone|musica|buongiorno|buonasera|capito)\b/i.test(
       text
     )
   ) {
-    return "it-IT-DiegoNeural";
+    return "it";
   }
 
-  // Default to British male J.A.R.V.I.S. voice for English
-  return "en-GB-RyanNeural";
+  return "en";
 }
 
 function escapeXml(text: string): string {
@@ -68,6 +78,59 @@ function escapeXml(text: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
+}
+
+async function synthesizeWithOrpheus(
+  text: string,
+  voice = "daniel"
+): Promise<Buffer | null> {
+  if (orpheusDisabled) return null;
+  const groq = getGroqClient();
+  if (!groq) return null;
+
+  try {
+    const res = await groq.audio.speech.create({
+      model: "canopylabs/orpheus-v1-english",
+      voice,
+      input: text,
+      response_format: "wav",
+    });
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length > 0 ? buf : null;
+  } catch (err) {
+    const msg = (err as Error).message ?? "";
+    if (msg.includes("model_terms_required")) {
+      orpheusDisabled = true;
+      console.warn(
+        "[TTS] Groq Orpheus requires 1-click terms acceptance at https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english — using 96kbps Edge TTS for now."
+      );
+    } else {
+      console.warn("[TTS] Groq Orpheus failed, falling back to Edge TTS:", msg);
+    }
+    return null;
+  }
+}
+
+async function synthesizeWithEdge(
+  text: string,
+  voice: string
+): Promise<Buffer> {
+  const tts = new MsEdgeTTS();
+  try {
+    await tts.setMetadata(
+      voice,
+      OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3
+    );
+    const { audioStream } = tts.toStream(escapeXml(text));
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of audioStream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    tts.close();
+  }
 }
 
 export async function synthesizeSpeech(
@@ -80,24 +143,32 @@ export async function synthesizeSpeech(
   }
 
   const configured = getGuildVoice(guildId);
-  const voice =
-    configured.toLowerCase() === "auto"
-      ? detectVoiceForText(cleaned)
-      : configured;
 
-  const tts = new MsEdgeTTS();
+  // Explicit Orpheus voice selected
+  if (configured.startsWith("orpheus:")) {
+    const orpheusVoice = configured.slice("orpheus:".length) || "daniel";
+    const orpheusBuf = await synthesizeWithOrpheus(cleaned, orpheusVoice);
+    if (orpheusBuf) return orpheusBuf;
+    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural");
+  }
 
-  try {
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(escapeXml(cleaned));
-
-    const chunks: Buffer[] = [];
-    for await (const chunk of audioStream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  // Auto mode: match language; try ultra-realistic Orpheus for English first!
+  if (configured.toLowerCase() === "auto") {
+    const lang = detectLanguage(cleaned);
+    if (lang === "tr") {
+      return await synthesizeWithEdge(cleaned, "tr-TR-AhmetNeural");
+    }
+    if (lang === "es") {
+      return await synthesizeWithEdge(cleaned, "es-ES-AlvaroNeural");
+    }
+    if (lang === "it") {
+      return await synthesizeWithEdge(cleaned, "it-IT-DiegoNeural");
     }
 
-    return Buffer.concat(chunks);
-  } finally {
-    tts.close();
+    const orpheusBuf = await synthesizeWithOrpheus(cleaned, "daniel");
+    if (orpheusBuf) return orpheusBuf;
+    return await synthesizeWithEdge(cleaned, "en-GB-RyanNeural");
   }
+
+  return await synthesizeWithEdge(cleaned, configured);
 }

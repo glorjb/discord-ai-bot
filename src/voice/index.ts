@@ -24,15 +24,15 @@ import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import { AudioMixer } from "./mixer";
-import { pcmToWav } from "./wav";
+import { pcm48kStereoTo16kMonoWav } from "./wav";
 
 const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
-const MIN_UTTERANCE_MS = 550;
-const SILENCE_DURATION_MS = 750;
-const MIN_SPEECH_RMS = 420;
+const MIN_UTTERANCE_MS = 450;
+const SILENCE_DURATION_MS = 850;
+const MIN_SPEECH_RMS = 320;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -532,7 +532,7 @@ function attachReceiver(
         channelId,
         userId,
         username,
-        wavBuffer: pcmToWav(pcmBuffer, SAMPLE_RATE, CHANNELS, 16),
+        wavBuffer: pcm48kStereoTo16kMonoWav(pcmBuffer),
         durationMs,
       };
 
