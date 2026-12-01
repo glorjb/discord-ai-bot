@@ -15,10 +15,31 @@ interface SettingsTabProps {
   onUpdateProviders: (providers: {
     llmProvider: "gemini" | "groq";
     imageProvider: "pollinations" | "gemini";
+    geminiModel: string;
+    groqModel: string;
+    groqVoiceModel: string;
   }) => Promise<void>;
 }
 
 const ADMIN_IDS = ["675994735793537025", "1495913226750132224"];
+
+const DEFAULT_GEMINI_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+  "gemini-2.0-flash",
+];
+const DEFAULT_GROQ_MODELS = [
+  "openai/gpt-oss-120b",
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "qwen/qwen3-32b",
+];
+const DEFAULT_GROQ_VOICE_MODELS = [
+  "openai/gpt-oss-20b",
+  "llama-3.1-8b-instant",
+  "llama-3.3-70b-versatile",
+];
 
 export function SettingsTab({
   t,
@@ -33,12 +54,37 @@ export function SettingsTab({
   const [image, setImage] = useState<"pollinations" | "gemini">(
     status?.imageProvider === "gemini" ? "gemini" : "pollinations"
   );
+  const [geminiModel, setGeminiModel] = useState(
+    status?.models?.geminiModel ?? "gemini-3.8-flash"
+  );
+  const [groqModel, setGroqModel] = useState(
+    status?.models?.groqModel ?? "openai/gpt-oss-120b"
+  );
+  const [groqVoiceModel, setGroqVoiceModel] = useState(
+    status?.models?.groqVoiceModel ?? "openai/gpt-oss-20b"
+  );
   const [saving, setSaving] = useState(false);
+
+  const geminiOptions = status?.availableModels?.gemini ?? DEFAULT_GEMINI_MODELS;
+  const groqOptions = status?.availableModels?.groq ?? DEFAULT_GROQ_MODELS;
+  const groqVoiceOptions =
+    status?.availableModels?.groqVoice ?? DEFAULT_GROQ_VOICE_MODELS;
 
   useEffect(() => {
     setLlm(status?.llmProvider === "groq" ? "groq" : "gemini");
     setImage(status?.imageProvider === "gemini" ? "gemini" : "pollinations");
-  }, [status?.llmProvider, status?.imageProvider]);
+    if (status?.models?.geminiModel) setGeminiModel(status.models.geminiModel);
+    if (status?.models?.groqModel) setGroqModel(status.models.groqModel);
+    if (status?.models?.groqVoiceModel) {
+      setGroqVoiceModel(status.models.groqVoiceModel);
+    }
+  }, [
+    status?.llmProvider,
+    status?.imageProvider,
+    status?.models?.geminiModel,
+    status?.models?.groqModel,
+    status?.models?.groqVoiceModel,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -131,6 +177,60 @@ export function SettingsTab({
               </div>
             </div>
 
+            {/* Exact Model Selectors */}
+            <div className="space-y-3 border-t border-white/[0.06] pt-4">
+              <div>
+                <label className="mb-1.5 block font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                  {t.settings.geminiModelLabel}
+                </label>
+                <select
+                  value={geminiModel}
+                  onChange={(e) => setGeminiModel(e.target.value)}
+                  className="w-full rounded-lg border border-white/[0.09] bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-amber-400/60 focus:outline-none"
+                >
+                  {geminiOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                  {t.settings.groqModelLabel}
+                </label>
+                <select
+                  value={groqModel}
+                  onChange={(e) => setGroqModel(e.target.value)}
+                  className="w-full rounded-lg border border-white/[0.09] bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-amber-400/60 focus:outline-none"
+                >
+                  {groqOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                  {t.settings.groqVoiceModelLabel}
+                </label>
+                <select
+                  value={groqVoiceModel}
+                  onChange={(e) => setGroqVoiceModel(e.target.value)}
+                  className="w-full rounded-lg border border-white/[0.09] bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-amber-400/60 focus:outline-none"
+                >
+                  {groqVoiceOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div className="flex justify-end pt-1">
               <motion.button
                 whileTap={{ scale: 0.97 }}
@@ -142,6 +242,9 @@ export function SettingsTab({
                     await onUpdateProviders({
                       llmProvider: llm,
                       imageProvider: image,
+                      geminiModel,
+                      groqModel,
+                      groqVoiceModel,
                     });
                   } finally {
                     setSaving(false);

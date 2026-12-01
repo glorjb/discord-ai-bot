@@ -22,6 +22,25 @@ export interface TtsVoiceOption {
   value: string;
 }
 
+export interface AiModelConfig {
+  geminiModel: string;
+  groqModel: string;
+  groqVoiceModel: string;
+}
+
+export interface AvailableAiModels {
+  gemini: readonly string[];
+  groq: readonly string[];
+  groqVoice: readonly string[];
+}
+
+export interface MemoryEntry {
+  id: number;
+  fact: string;
+  addedBy: string;
+  createdAt: string;
+}
+
 export interface BotStatus {
   online: boolean;
   tag: string;
@@ -31,6 +50,8 @@ export interface BotStatus {
   llmProvider: "gemini" | "groq" | string;
   imageProvider: "pollinations" | "gemini" | string;
   defaultTtsVoice?: string;
+  models?: AiModelConfig;
+  availableModels?: AvailableAiModels;
   guildCount: number;
 }
 
@@ -78,6 +99,8 @@ export interface GuildDetail {
   ttsVoice: string;
   availableVoices: TtsVoiceOption[];
   wakeWord: string | null;
+  volume?: number;
+  greetings?: boolean;
   music: MusicQueueState;
 }
 

@@ -21,17 +21,20 @@ import {
   INITIAL_DEMO_GUILD_DETAILS,
   INITIAL_DEMO_GUILDS,
   INITIAL_DEMO_LOGS,
+  INITIAL_DEMO_MEMORIES,
   INITIAL_DEMO_STATUS,
   INITIAL_DEMO_UTTERANCES,
 } from "@/lib/mock-data";
 import type {
   AdminUser,
+  AiModelConfig,
   BotLogEvent,
   BotStatus,
   DashboardTab,
   GuildDetail,
   GuildSummary,
   Locale,
+  MemoryEntry,
   MusicUpdateEvent,
   VoiceUtteranceEvent,
 } from "@/lib/types";
@@ -74,6 +77,7 @@ export function DashboardShell({
 
   const [logs, setLogs] = useState<BotLogEvent[]>([]);
   const [utterances, setUtterances] = useState<VoiceUtteranceEvent[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -146,22 +150,29 @@ export function DashboardShell({
     setGuildDetail(INITIAL_DEMO_GUILD_DETAILS[firstId]);
     setLogs(INITIAL_DEMO_LOGS);
     setUtterances(INITIAL_DEMO_UTTERANCES);
+    setMemories(INITIAL_DEMO_MEMORIES);
     setStreamConnected(true);
   }, []);
 
-  // Fetch live bot overview + guild list
+  // Fetch live bot overview + guild list + persistent memory
   const fetchLiveBootstrap = useCallback(async () => {
     if (demoMode || !user) return;
     setRefreshing(true);
     try {
-      const [statusRes, guildsRes] = await Promise.all([
+      const [statusRes, guildsRes, memoryRes] = await Promise.all([
         fetch("/api/bot/status", { cache: "no-store" }),
         fetch("/api/bot/guilds", { cache: "no-store" }),
+        fetch("/api/bot/memory", { cache: "no-store" }),
       ]);
 
       if (statusRes.ok) {
         const statusData = (await statusRes.json()) as BotStatus;
         setStatus(statusData);
+      }
+
+      if (memoryRes.ok) {
+        const memData = (await memoryRes.json()) as { entries: MemoryEntry[] };
+        setMemories(memData.entries ?? []);
       }
 
       if (guildsRes.ok) {
@@ -423,19 +434,10 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ voice: GuildDetail["voice"] }>(
-        `guilds/${selectedGuildId}/voice/leave`,
-        { method: "POST" }
-      );
-      setGuildDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              voice: data.voice,
-              music: { current: null, queue: [], paused: false },
-            }
-          : prev
-      );
+      await callBotApi(`guilds/${selectedGuildId}/voice/leave`, {
+        method: "POST",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.leftVc, "info");
     } catch (err) {
       pushToast(
@@ -461,13 +463,10 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{
-        voice: GuildDetail["voice"];
-        music: GuildDetail["music"];
-      }>(`guilds/${selectedGuildId}/voice/stop`, { method: "POST" });
-      setGuildDetail((prev) =>
-        prev ? { ...prev, voice: data.voice, music: data.music } : prev
-      );
+      await callBotApi(`guilds/${selectedGuildId}/voice/stop`, {
+        method: "POST",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.stopped, "info");
     } catch (err) {
       pushToast(
@@ -554,18 +553,15 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ music: GuildDetail["music"] }>(
-        `guilds/${selectedGuildId}/music/play`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            query,
-            channelId,
-            requestedBy: user?.username ?? "Dashboard Admin",
-          }),
-        }
-      );
-      setGuildDetail((prev) => (prev ? { ...prev, music: data.music } : prev));
+      await callBotApi(`guilds/${selectedGuildId}/music/play`, {
+        method: "POST",
+        body: JSON.stringify({
+          query,
+          channelId,
+          requestedBy: user?.username ?? "Dashboard Admin",
+        }),
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.trackAdded);
     } catch (err) {
       pushToast(
@@ -586,11 +582,10 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ music: GuildDetail["music"] }>(
-        `guilds/${selectedGuildId}/music/pause`,
-        { method: "POST" }
-      );
-      setGuildDetail((prev) => (prev ? { ...prev, music: data.music } : prev));
+      await callBotApi(`guilds/${selectedGuildId}/music/pause`, {
+        method: "POST",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.paused, "info");
     } catch (err) {
       pushToast(
@@ -611,11 +606,10 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ music: GuildDetail["music"] }>(
-        `guilds/${selectedGuildId}/music/resume`,
-        { method: "POST" }
-      );
-      setGuildDetail((prev) => (prev ? { ...prev, music: data.music } : prev));
+      await callBotApi(`guilds/${selectedGuildId}/music/resume`, {
+        method: "POST",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.resumed);
     } catch (err) {
       pushToast(
@@ -644,11 +638,10 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ music: GuildDetail["music"] }>(
-        `guilds/${selectedGuildId}/music/skip`,
-        { method: "POST" }
-      );
-      setGuildDetail((prev) => (prev ? { ...prev, music: data.music } : prev));
+      await callBotApi(`guilds/${selectedGuildId}/music/skip`, {
+        method: "POST",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.trackSkipped, "info");
     } catch (err) {
       pushToast(
@@ -672,12 +665,127 @@ export function DashboardShell({
       return;
     }
     try {
-      const data = await callBotApi<{ music: GuildDetail["music"] }>(
-        `guilds/${selectedGuildId}/music/queue/${index}`,
-        { method: "DELETE" }
-      );
-      setGuildDetail((prev) => (prev ? { ...prev, music: data.music } : prev));
+      await callBotApi(`guilds/${selectedGuildId}/music/queue/${index}`, {
+        method: "DELETE",
+      });
+      await fetchLiveGuildDetail(selectedGuildId);
       pushToast(t.toasts.trackRemoved, "info");
+    } catch (err) {
+      pushToast(
+        `${t.toasts.errorPrefix} ${(err as Error).message}`,
+        "error"
+      );
+    }
+  };
+
+  const handleChangeVolume = async (percent: number) => {
+    if (!selectedGuildId) return;
+    if (demoMode) {
+      patchDemoGuild((g) => ({ ...g, volume: percent }));
+      appendDemoLog("Voice", `[Voice] Music volume set to ${percent}%`);
+      pushToast(t.toasts.volumeUpdated);
+      return;
+    }
+    try {
+      const data = await callBotApi<{ volume: number }>(
+        `guilds/${selectedGuildId}/volume`,
+        { method: "PATCH", body: JSON.stringify({ volume: percent }) }
+      );
+      setGuildDetail((prev) =>
+        prev ? { ...prev, volume: data.volume } : prev
+      );
+      pushToast(t.toasts.volumeUpdated);
+    } catch (err) {
+      pushToast(
+        `${t.toasts.errorPrefix} ${(err as Error).message}`,
+        "error"
+      );
+    }
+  };
+
+  const handleToggleGreetings = async (enabled: boolean) => {
+    if (!selectedGuildId) return;
+    if (demoMode) {
+      patchDemoGuild((g) => ({ ...g, greetings: enabled }));
+      appendDemoLog(
+        "Voice",
+        `[Voice] Entrance greetings ${enabled ? "enabled" : "disabled"}`
+      );
+      pushToast(t.toasts.greetingsUpdated);
+      return;
+    }
+    try {
+      const data = await callBotApi<{ greetings: boolean }>(
+        `guilds/${selectedGuildId}/greetings`,
+        { method: "PATCH", body: JSON.stringify({ enabled }) }
+      );
+      setGuildDetail((prev) =>
+        prev ? { ...prev, greetings: data.greetings } : prev
+      );
+      pushToast(t.toasts.greetingsUpdated);
+    } catch (err) {
+      pushToast(
+        `${t.toasts.errorPrefix} ${(err as Error).message}`,
+        "error"
+      );
+    }
+  };
+
+  const handleAddMemory = async (fact: string) => {
+    if (demoMode) {
+      const nextId =
+        memories.reduce((max, m) => Math.max(max, m.id), 0) + 1;
+      setMemories((prev) => [
+        ...prev,
+        {
+          id: nextId,
+          fact,
+          addedBy: user?.username ?? "Dashboard Admin",
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      appendDemoLog("Memory", `[Memory] Added #${nextId}: "${fact}"`);
+      pushToast(t.toasts.memoryAdded);
+      return;
+    }
+    try {
+      const res = await callBotApi<{
+        ok: boolean;
+        entry?: MemoryEntry;
+        reason?: string;
+      }>("memory", {
+        method: "POST",
+        body: JSON.stringify({
+          fact,
+          addedBy: user?.username ?? "Dashboard Admin",
+        }),
+      });
+      if (res.entry) {
+        setMemories((prev) => [...prev, res.entry!]);
+      } else {
+        const list = await callBotApi<{ entries: MemoryEntry[] }>("memory");
+        setMemories(list.entries ?? []);
+      }
+      pushToast(t.toasts.memoryAdded);
+    } catch (err) {
+      pushToast(
+        `${t.toasts.errorPrefix} ${(err as Error).message}`,
+        "error"
+      );
+    }
+  };
+
+  const handleDeleteMemory = async (id: number) => {
+    if (demoMode) {
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+      appendDemoLog("Memory", `[Memory] Removed entry #${id}`);
+      pushToast(t.toasts.memoryRemoved, "info");
+      return;
+    }
+    try {
+      await callBotApi(`memory/${id}`, { method: "DELETE" });
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+      pushToast(t.toasts.memoryRemoved, "info");
     } catch (err) {
       pushToast(
         `${t.toasts.errorPrefix} ${(err as Error).message}`,
@@ -751,6 +859,9 @@ export function DashboardShell({
   const handleUpdateProviders = async (providers: {
     llmProvider: "gemini" | "groq";
     imageProvider: "pollinations" | "gemini";
+    geminiModel: string;
+    groqModel: string;
+    groqVoiceModel: string;
   }) => {
     if (demoMode) {
       setStatus((prev) =>
@@ -759,12 +870,17 @@ export function DashboardShell({
               ...prev,
               llmProvider: providers.llmProvider,
               imageProvider: providers.imageProvider,
+              models: {
+                geminiModel: providers.geminiModel,
+                groqModel: providers.groqModel,
+                groqVoiceModel: providers.groqVoiceModel,
+              },
             }
           : prev
       );
       appendDemoLog(
         "DashboardAPI",
-        `[DashboardAPI] Updated providers: LLM=${providers.llmProvider}, Image=${providers.imageProvider}`
+        `[DashboardAPI] Updated AI config: LLM=${providers.llmProvider} (${providers.geminiModel} / ${providers.groqModel}), VC=${providers.groqVoiceModel}, Image=${providers.imageProvider}`
       );
       pushToast(t.toasts.providersUpdated);
       return;
@@ -773,6 +889,7 @@ export function DashboardShell({
       const data = await callBotApi<{
         llmProvider: string;
         imageProvider: string;
+        models?: AiModelConfig;
       }>("config/providers", {
         method: "PATCH",
         body: JSON.stringify(providers),
@@ -783,6 +900,7 @@ export function DashboardShell({
               ...prev,
               llmProvider: data.llmProvider,
               imageProvider: data.imageProvider,
+              models: data.models ?? prev.models,
             }
           : prev
       );
@@ -1088,6 +1206,7 @@ export function DashboardShell({
                   onLeaveVc={handleLeaveVc}
                   onStopPlayback={handleStopPlayback}
                   onSayText={handleSayText}
+                  onToggleGreetings={handleToggleGreetings}
                 />
               )}
 
@@ -1101,6 +1220,7 @@ export function DashboardShell({
                   onSkip={handleSkipTrack}
                   onStopClear={handleStopPlayback}
                   onRemoveTrack={handleRemoveTrack}
+                  onChangeVolume={handleChangeVolume}
                 />
               )}
 
@@ -1108,8 +1228,11 @@ export function DashboardShell({
                 <PersonasTab
                   t={t}
                   guild={guildDetail}
+                  memories={memories}
                   onSavePersona={handleSavePersona}
                   onResetMemory={handleResetMemory}
+                  onAddMemory={handleAddMemory}
+                  onDeleteMemory={handleDeleteMemory}
                 />
               )}
 

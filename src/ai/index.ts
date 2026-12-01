@@ -14,7 +14,10 @@ import { synthesizeSpeech } from "./tts";
 
 export { transcribeAudio } from "./stt";
 export {
+  AVAILABLE_AI_MODELS,
   generateReply,
+  getAiModelConfig,
+  setAiModelConfig,
   clearChannelMemory,
   setChannelPersona,
   getChannelPersona,

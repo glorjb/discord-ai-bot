@@ -247,10 +247,10 @@ export function OverviewTab({
                 <Cpu className="h-3.5 w-3.5 text-zinc-500" />
                 <span>{t.overview.llmEngine}</span>
               </div>
-              <span className="font-mono text-xs font-semibold uppercase text-amber-400">
+              <span className="font-mono text-xs font-semibold text-amber-400">
                 {status?.llmProvider === "groq"
-                  ? "Groq · GPT-OSS 120B"
-                  : "Gemini 3.8 Flash"}
+                  ? `Groq · ${status.models?.groqModel ?? "openai/gpt-oss-120b"}`
+                  : `Gemini · ${status?.models?.geminiModel ?? "gemini-3.8-flash"}`}
               </span>
             </div>
 

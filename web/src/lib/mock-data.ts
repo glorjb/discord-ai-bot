@@ -1,11 +1,48 @@
 import type {
+  AvailableAiModels,
   BotLogEvent,
   BotStatus,
   GuildDetail,
   GuildSummary,
+  MemoryEntry,
   TtsVoiceOption,
   VoiceUtteranceEvent,
 } from "./types";
+
+export const DEMO_AVAILABLE_MODELS: AvailableAiModels = {
+  gemini: [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+  ],
+  groq: [
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3-32b",
+  ],
+  groqVoice: [
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+  ],
+};
+
+export const INITIAL_DEMO_MEMORIES: MemoryEntry[] = [
+  {
+    id: 1,
+    fact: "Sunucunun ana geliştiricisi Arda'dır; teknik sorulara kısa ve net yanıt ver.",
+    addedBy: "arda",
+    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 18).toISOString(),
+  },
+  {
+    id: 2,
+    fact: "Haftalık oyun akşamları Cuma 22:00'de Voice Lab kanalında başlar.",
+    addedBy: "arda",
+    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
+  },
+];
 
 export const DEMO_VOICES: TtsVoiceOption[] = [
   { name: "Andrew (US Male)", value: "en-US-AndrewNeural" },
@@ -27,6 +64,12 @@ export const INITIAL_DEMO_STATUS: BotStatus = {
   llmProvider: "gemini",
   imageProvider: "pollinations",
   defaultTtsVoice: "tr-TR-AhmetNeural",
+  models: {
+    geminiModel: "gemini-3.8-flash",
+    groqModel: "openai/gpt-oss-120b",
+    groqVoiceModel: "openai/gpt-oss-20b",
+  },
+  availableModels: DEMO_AVAILABLE_MODELS,
   guildCount: 2,
 };
 
@@ -97,6 +140,8 @@ export const INITIAL_DEMO_GUILD_DETAILS: Record<string, GuildDetail> = {
     ttsVoice: "tr-TR-AhmetNeural",
     availableVoices: DEMO_VOICES,
     wakeWord: "OK JARVIS",
+    volume: 35,
+    greetings: true,
     music: {
       current: {
         title: "Lofi Hip Hop Radio — Beats to Code & Relax To",
@@ -141,6 +186,8 @@ export const INITIAL_DEMO_GUILD_DETAILS: Record<string, GuildDetail> = {
     ttsVoice: "en-US-AndrewNeural",
     availableVoices: DEMO_VOICES,
     wakeWord: "OK JARVIS",
+    volume: 35,
+    greetings: false,
     music: {
       current: null,
       queue: [],

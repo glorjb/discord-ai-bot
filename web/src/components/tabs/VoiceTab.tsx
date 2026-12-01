@@ -28,6 +28,7 @@ interface VoiceTabProps {
   onLeaveVc: () => Promise<void>;
   onStopPlayback: () => Promise<void>;
   onSayText: (text: string) => Promise<void>;
+  onToggleGreetings: (enabled: boolean) => Promise<void>;
 }
 
 export function VoiceTab({
@@ -40,6 +41,7 @@ export function VoiceTab({
   onLeaveVc,
   onStopPlayback,
   onSayText,
+  onToggleGreetings,
 }: VoiceTabProps) {
   const voiceChannels =
     guild?.channels.filter((ch) => ch.type === "voice") ?? [];
@@ -303,6 +305,43 @@ export function VoiceTab({
               </motion.button>
             </div>
           </form>
+        </div>
+
+        {/* Voice Entrance Greetings Toggle */}
+        <div className="panel-surface flex items-center justify-between gap-4 rounded-xl p-5 lg:col-span-2">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">
+              {t.voice.greetingsTitle}
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+              {t.voice.greetingsDesc}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy === "greetings"}
+            onClick={() =>
+              void runAction("greetings", () =>
+                onToggleGreetings(!(guild.greetings ?? true))
+              )
+            }
+            className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-full border transition-colors ${
+              guild.greetings ?? true
+                ? "border-emerald-400/40 bg-emerald-500/25"
+                : "border-white/[0.1] bg-zinc-900"
+            }`}
+            aria-label={t.voice.greetingsTitle}
+          >
+            <motion.span
+              layout
+              transition={{ type: "spring", stiffness: 500, damping: 32 }}
+              className={`inline-block h-5 w-5 rounded-full ${
+                guild.greetings ?? true
+                  ? "translate-x-7 bg-emerald-400"
+                  : "translate-x-1 bg-zinc-500"
+              }`}
+            />
+          </button>
         </div>
       </div>
 
