@@ -95,7 +95,15 @@ export function onVoiceUtteranceProcessed(
 }
 
 const END_CONVERSATION_PATTERN =
-  /^(?:thanks?|thank you|goodbye|bye|see you|teşekkür(?:ler| ederim)?|sağ\s*ol|eyvallah|görüşürüz|tamam\s+sağ\s*ol|gracias|adiós|grazie|ciao)[.!?\s]*$/i;
+  /^(?:thanks?|thank you|goodbye|bye|see you|never\s*mind|teşekkür(?:ler| ederim)?|sağ\s*ol|eyvallah|görüşürüz|tamam\s+sağ\s*ol|gracias|adiós|grazie|ciao)[.!?\s]*$/i;
+
+// Immediately close the listening window AND stay completely silent
+const SILENCE_COMMAND_PATTERN =
+  /(?:seninle\s+konuşmuyorum|seninle\s+konusmuyorum|not\s+talking\s+to\s+you|\bsus\b|bir\s+dur|konuşma|konusma|kapa\s+çeneni|be\s+quiet|shut\s+up|stop\s+talking)/i;
+
+// Short backchannel sounds inside an open window should not trigger a reply
+const BACKCHANNEL_PATTERN =
+  /^(?:mm-?hmm?|h+m+|uh+|oh+|ah+|eh+|ha+|hı+|evet|tamam|ok|okay|okey|yeah|yep|nope|ya)[.!?\s]*$/i;
 
 function getConversationKey(guildId: string, userId: string): string {
   return `${guildId}:${userId}`;
@@ -309,9 +317,32 @@ async function tryHandleVoiceMusicCommand(
         : "Nothing is currently playing.";
   }
 
-  // Random / generic music request ("bana bir müzik açar mısın rastgele", "güzel bir şarkı çal", "play something")
+  // Check if user mentioned a specific artist/song even inside a multi-sentence request like
+  // "Bize güzel bir şarkı çalar mısın? Böyle Kanye West'ten olsun."
+  const artistFromTr = cleaned.match(
+    /(?:böyle\s+)?([A-Za-zÇĞİÖŞÜçğıöşü0-9\s]{2,40}?)(?:'(?:ten|tan|den|dan)|(?:ten|tan|den|dan))\s+(?:olsun|çal|cal|aç|ac)/i
+  );
+  if (artistFromTr?.[1]) {
+    const artistQuery = artistFromTr[1].trim();
+    const result = await playTrackByQuery(
+      utterance.guildId,
+      artistQuery,
+      utterance.username
+    );
+    if (result) {
+      recordSongPlayed(utterance.guildId, utterance.userId, 1);
+      return isTurkish
+        ? `Elbette, sizin için ${result.track.title} çalıyorum.`
+        : `Right away. Playing ${result.track.title}.`;
+    }
+  }
+
+  // Random / generic music request ONLY when no specific artist/song was named
   if (
-    /(?:(?:rastgele|güzel|guzel|herhangi)\s+(?:bir\s+)?(?:müzik|muzik|şarkı|sarki)|(?:bana\s+)?bir\s+(?:müzik|muzik|şarkı|sarki)\s+(?:çal|cal|aç|ac)|play\s+(?:a\s+)?(?:random\s+)?(?:song|music|something))/i.test(
+    /^(?:(?:hah|hadi|lütfen|lutfen|tamam)[,\s]+)*(?:(?:bana|bize)\s+)?(?:(?:rastgele|güzel|guzel|herhangi)\s+)?(?:bir\s+)?(?:müzik|muzik|şarkı|sarki)\s+(?:çal|cal|aç|ac)(?:ar\s*mısın|ar\s*misin|sana)?(?:\s+(?:rastgele|lütfen|lutfen))?[.!?\s]*$/i.test(
+      cleaned
+    ) ||
+    /^play\s+(?:a\s+)?(?:random\s+)?(?:song|music|something)[.!?\s]*$/i.test(
       cleaned
     )
   ) {
@@ -415,9 +446,27 @@ export const handleVoiceUtterance: SpeechHandler = async (
         }
       } else if (inWindow) {
         prompt = transcript;
+
+        // If user says "sus" / "seninle konuşmuyorum" / "bir dur", close window & stay completely silent
+        if (SILENCE_COMMAND_PATTERN.test(transcript)) {
+          endConversation(utterance.guildId, utterance.userId);
+          console.log(
+            `[AI] User asked for silence ("${transcript}") — closing window silently`
+          );
+          return null;
+        }
+
+        // Ignore tiny backchannels ("Mm-hmm", "Oh", "Hmm") without resetting timer or interrupting
+        if (BACKCHANNEL_PATTERN.test(transcript)) {
+          console.log(
+            `[AI] Ignored backchannel ("${transcript}") inside active window`
+          );
+          return null;
+        }
+
         // If the speaker starts talking to a friend in VC (without saying Jarvis), close window silently
         const looksLikeMod =
-          /(?:sesten\s+at|sunucudan\s+at|sustur|sağırlaştır|taşı|disconnect|kick|move|mute|deafen)/i.test(
+          /(?:sesten\s+at|voice\s*chat.*at|sunucudan\s+at|sustur|sağırlaştır|taşı|disconnect|kick|move|mute|deafen)/i.test(
             transcript
           );
         if (

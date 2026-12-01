@@ -44,6 +44,25 @@ function getKnownMemberAliases(): Array<{ userId: string; aliases: string[] }> {
 
 const KNOWN_ALIASES = getKnownMemberAliases();
 
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] =
+        a[i - 1] === b[j - 1]
+          ? prev
+          : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
 export async function findTargetMember(
   guild: Guild,
   query: string
@@ -65,14 +84,25 @@ export async function findTargetMember(
   const normQuery = normalizeName(trimmed);
   if (!normQuery) return null;
 
-  // 2. Match against KNOWN_MEMBERS roster (handles Turkish suffixes like "Yiğit'i" or "Berke'yi")
+  // Strip common Turkish accusative/dative endings ("ugrasi" -> "ugras", "berkeyi" -> "berke")
+  const stemQuery = normQuery.replace(/(?:yi|yı|yu|yü|i|ı|u|ü)$/i, "");
+
+  // 2. Match against KNOWN_MEMBERS roster (exact, prefix, or 1-edit phonetic match like "ugras" -> "uras")
   for (const { userId, aliases } of KNOWN_ALIASES) {
     for (const alias of aliases) {
-      if (
+      const exactOrPrefix =
         normQuery === alias ||
+        stemQuery === alias ||
         normQuery.startsWith(`${alias} `) ||
-        (alias.length >= 3 && normQuery.startsWith(alias) && normQuery.length <= alias.length + 3)
-      ) {
+        (alias.length >= 3 &&
+          normQuery.startsWith(alias) &&
+          normQuery.length <= alias.length + 3);
+      const phoneticMatch =
+        alias.length >= 4 &&
+        (levenshtein(stemQuery, alias) <= 1 ||
+          levenshtein(normQuery, alias) <= 1);
+
+      if (exactOrPrefix || phoneticMatch) {
         try {
           return await guild.members.fetch(userId);
         } catch {
@@ -217,20 +247,20 @@ export async function tryHandleNaturalModCommand(
     /^(.+?)\s+(.+?)\s+(?:kanalına|kanalina|odasına|odasina)?\s*(?:taşı|tasi|at)[.!?\s]*$/i
   );
 
-  // DISCONNECT: "disconnect X" / "dc X" / "kick X from vc" / "X'i sesten at"
+  // DISCONNECT: "disconnect X" / "dc X" / "kick X from vc" / "X'i sesten / voice chatten at(ar mısın)"
   const dcEn = cleaned.match(
     /^(?:disconnect|dc|kick)\s+(.+?)(?:\s+from\s+(?:vc|voice|voice chat|call))?[.!?\s]*$/i
   );
   const dcTr = cleaned.match(
-    /^(.+?)\s+(?:sesten|vc(?:'?den|den)?|sesliden|odadan)\s+(?:at|çıkar|cikar|kov)[.!?\s]*$/i
+    /^(.+?)\s+(?:sesten|vc(?:'?den|den)?|sesliden|odadan|voice\s*chat(?:'?ten|ten)?)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|çıkar(?:ır\s*mısın|ir\s*misin|sana)?|cikar(?:ir\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
   );
 
-  // KICK FROM SERVER: "kick X from server" / "sunucudan at X" / "X'i sunucudan at"
+  // KICK FROM SERVER: "kick X from server" / "sunucudan at X" / "X'i sunucudan at(ar mısın)"
   const kickServerEn = cleaned.match(
     /^kick\s+(.+?)\s+from\s+(?:the\s+)?server[.!?\s]*$/i
   );
   const kickServerTr = cleaned.match(
-    /^(.+?)\s+(?:sunucudan|serverdan)\s+(?:at|kov)[.!?\s]*$/i
+    /^(.+?)\s+(?:sunucudan|serverdan)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
   );
 
   // MUTE / UNMUTE
