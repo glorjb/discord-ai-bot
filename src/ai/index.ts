@@ -54,7 +54,7 @@ export {
 } from "./memory";
 
 export const DEFAULT_WAKE_WORD = "OK JARVIS";
-const CONVERSATION_WINDOW_MS = 10_000;
+const CONVERSATION_WINDOW_MS = 18_000;
 
 const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
@@ -158,8 +158,14 @@ function buildWakeWordPattern(wakeWord: string): string {
     .split(/\s+/)
     .map((token) => {
       const lower = token.toLowerCase();
-      if (lower === "ok" || lower === "okay" || lower === "okey" || lower === "hey") {
-        return "(?:o\\.?k\\.?|okay|okey|oké|hey|ey)";
+      if (
+        lower === "ok" ||
+        lower === "okay" ||
+        lower === "okey" ||
+        lower === "hey" ||
+        lower === "tamam"
+      ) {
+        return "(?:o\\.?k\\.?|okay|okey|oké|hey|ey|tamam)";
       }
       return escapeRegExp(token);
     })
