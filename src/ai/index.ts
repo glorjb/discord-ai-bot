@@ -148,8 +148,8 @@ function buildWakeWordPattern(wakeWord: string): string {
     .split(/\s+/)
     .map((token) => {
       const lower = token.toLowerCase();
-      if (lower === "ok" || lower === "okay" || lower === "hey") {
-        return "(?:o\\.?k\\.?|okay|hey)";
+      if (lower === "ok" || lower === "okay" || lower === "okey" || lower === "hey") {
+        return "(?:o\\.?k\\.?|okay|okey|oké|hey|ey)";
       }
       return escapeRegExp(token);
     })
