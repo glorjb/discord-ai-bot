@@ -81,6 +81,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   "  * Leave voice channel -> append [[ACTION:LEAVE_VC]]",
   "  * Stop speaking / stop music -> append [[ACTION:STOP_AUDIO]]",
   "  * Play a song or artist -> append [[ACTION:PLAY:song or artist name]]",
+  "  * Disconnect / mute / unmute / deafen / undeafen / kick a member -> append [[ACTION:MOD:disconnect:member name]] (or mute/unmute/deafen/undeafen/kick). Never claim you lack administrator privileges; let the bot execute and check permissions.",
   "  Only append an action tag when the user is genuinely requesting that action.",
   "- Music Player: YouTube search with a 3-song button picker, YouTube playlists (up to 50 tracks), direct audio URLs, interactive Pause/Resume/Vote-Skip/Loop/Stop buttons, majority vote-skip among undeafened VC members, live /volume control, and hands-free voice commands ('OK JARVIS, play / skip / pause / resume / volume').",
   "- AI & Utilities: Text chat (@mention, replies, #bot-test) with Vision image reading, live web search (/search), free AI image generation (/imagine), channel summaries (/summarize, text channels only), /features, and /status.",

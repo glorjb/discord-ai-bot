@@ -301,7 +301,8 @@ async function executeReplyActionTags(
   message: Message,
   rawReply: string
 ): Promise<string> {
-  const tagRegex = /\[\[ACTION:(JOIN_VC|LEAVE_VC|STOP_AUDIO|PLAY:([^\]]+))\]\]/gi;
+  const tagRegex =
+    /\[\[ACTION:(JOIN_VC|LEAVE_VC|STOP_AUDIO|PLAY:([^\]]+)|MOD:(disconnect|mute|unmute|deafen|undeafen|kick):([^\]]+))\]\]/gi;
   const matches = [...rawReply.matchAll(tagRegex)];
   let cleanReply = rawReply.replace(tagRegex, "").trim();
 
@@ -314,6 +315,26 @@ async function executeReplyActionTags(
   for (const match of matches) {
     const fullAction = match[1].toUpperCase();
     const playQuery = match[2]?.trim();
+    const modAction = match[3]?.toLowerCase();
+    const modTarget = match[4]?.trim();
+
+    if (modAction && modTarget) {
+      const synthetic =
+        modAction === "disconnect"
+          ? `disconnect ${modTarget}`
+          : modAction === "kick"
+            ? `kick ${modTarget} from the server`
+            : `${modAction} ${modTarget}`;
+      const modResult = await tryHandleNaturalModCommand(
+        message.guild,
+        message.author.id,
+        synthetic
+      );
+      if (modResult) {
+        return modResult;
+      }
+      continue;
+    }
 
     if (fullAction === "JOIN_VC") {
       const vc = message.member?.voice.channel;

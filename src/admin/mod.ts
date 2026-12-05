@@ -274,10 +274,14 @@ export async function tryHandleNaturalModCommand(
   let targetQuery = "";
   let channelQuery = "";
 
-  // Strip optional polite English/Turkish prefixes ("can you", "please", "jarvis")
+  // Strip optional polite English/Turkish prefixes & suffixes ("can you", "please", "jarvis", "now")
   const coreText = cleaned
     .replace(
       /^(?:(?:hey\s+|ok\s+|okay\s+)?jarvis[,\s]+|(?:please|pls|can\s+you|could\s+you|lütfen|lutfen)[,\s]+)+/i,
+      ""
+    )
+    .replace(
+      /(?:[,\s]+(?:please|pls|now|right\s+now|bro|man|jarvis|lütfen|lutfen|kanka))+[.!?\s]*$/i,
       ""
     )
     .trim();
