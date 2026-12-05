@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import type { Client } from "discord.js";
+import ffmpegStatic from "ffmpeg-static";
 import {
   executeModAction,
   tryHandleNaturalModCommand,
@@ -32,7 +34,7 @@ import {
   warmLiveSession,
   type LiveToolExecutor,
 } from "./live";
-import { generateReply } from "./llm";
+import { generateReply, searchWebAndAnswer } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
 
@@ -76,7 +78,37 @@ const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
 // Cache Charon 48kHz stereo PCM wake acknowledgments per user+lang for instant 0ms replies
 const wakeAckCache = new Map<string, { pcm: Buffer; text: string }>();
+// Cache 48kHz stereo PCM search fillers ("Araştırıyorum." / "Searching.") for instant 0ms playback
+const searchFillerCache = new Map<string, Buffer>();
 let aiClientRef: Client | null = null;
+
+async function getSearchFillerPcm(
+  lang: string,
+  guildId: string
+): Promise<Buffer | null> {
+  const key = lang === "tr" ? "tr" : "en";
+  const cached = searchFillerCache.get(key);
+  if (cached) return cached;
+  if (!ffmpegStatic) return null;
+
+  try {
+    const phrase = key === "tr" ? "Araştırıyorum." : "Searching.";
+    const audioBuf = await synthesizeSpeech(phrase, guildId);
+    if (!audioBuf.length) return null;
+    const decoded = spawnSync(
+      ffmpegStatic as string,
+      ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"],
+      { input: audioBuf, maxBuffer: 4 * 1024 * 1024 }
+    );
+    if (decoded.stdout && decoded.stdout.length > 0) {
+      searchFillerCache.set(key, decoded.stdout);
+      return decoded.stdout;
+    }
+  } catch {
+    // ignore filler failure
+  }
+  return null;
+}
 
 // Only treat as a side conversation when the speaker explicitly opens by addressing another friend by name
 const FRIEND_ADDRESS_PATTERN =
@@ -438,9 +470,41 @@ const RANDOM_VOICE_PICKS = [
   "Manga Bir Kadın Çizeceksin",
 ];
 
-function createLiveToolExecutor(utterance: VoiceUtterance): LiveToolExecutor {
-  return async (name, args) => {
+function createLiveToolExecutor(
+  utterance: VoiceUtterance,
+  pushPcm?: (chunk: Buffer) => void
+): LiveToolExecutor {
+  return async (name, args, ctx) => {
     const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
+
+    if (name === "search_web") {
+      const query = String(args.query ?? "").trim();
+      const lang = String(args.language ?? "").toLowerCase() || (/[çğıöşüİ]/i.test(query) ? "tr" : "en");
+      console.log(
+        `[AI] Gemini 3.8 Live tool search_web("${query}", lang=${lang}, alreadySpoke=${ctx.alreadySpoke})`
+      );
+
+      // Play "Araştırıyorum." / "Searching." immediately in parallel if Gemini didn't speak it before toolCall
+      const fillerTask =
+        !ctx.alreadySpoke && pushPcm
+          ? getSearchFillerPcm(lang, utterance.guildId).then((pcm) => {
+              if (pcm) pushPcm(pcm);
+            })
+          : Promise.resolve();
+
+      const [answer] = await Promise.all([
+        searchWebAndAnswer(query, utterance.channelId),
+        fillerTask,
+      ]);
+
+      return {
+        result:
+          answer ||
+          (lang === "tr"
+            ? "Güncel bilgi bulunamadı."
+            : "No current web results were found."),
+      };
+    }
 
     if (name === "stay_silent") {
       endConversation(utterance.guildId, utterance.userId);
@@ -584,7 +648,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.username,
             utterance.pcm16kMono,
             liveStream.pushPcm,
-            createLiveToolExecutor(utterance)
+            createLiveToolExecutor(utterance, liveStream.pushPcm)
           );
           await liveStream.finish();
           const totalMs = Math.round(performance.now() - totalStart);
@@ -742,7 +806,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.username,
             utterance.pcm16kMono,
             liveStream.pushPcm,
-            createLiveToolExecutor(utterance)
+            createLiveToolExecutor(utterance, liveStream.pushPcm)
           );
           await liveStream.finish();
           const totalMs = Math.round(performance.now() - totalStart);
@@ -865,7 +929,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
               if (wakeWordOnly) ackChunks.push(chunk);
               liveStream.pushPcm(chunk);
             },
-            createLiveToolExecutor(utterance)
+            createLiveToolExecutor(utterance, liveStream.pushPcm)
           );
           await liveStream.finish();
 

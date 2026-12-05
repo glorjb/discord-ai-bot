@@ -302,7 +302,7 @@ async function executeReplyActionTags(
   rawReply: string
 ): Promise<string> {
   const tagRegex =
-    /\[\[ACTION:(JOIN_VC|LEAVE_VC|STOP_AUDIO|PLAY:([^\]]+)|MOD:(disconnect|mute|unmute|deafen|undeafen|kick):([^\]]+))\]\]/gi;
+    /\[\[ACTION:(JOIN_VC|LEAVE_VC|STOP_AUDIO|PLAY:([^\]]+)|SEARCH:([^\]]+)|MOD:(disconnect|mute|unmute|deafen|undeafen|kick):([^\]]+))\]\]/gi;
   const matches = [...rawReply.matchAll(tagRegex)];
   let cleanReply = rawReply.replace(tagRegex, "").trim();
 
@@ -315,8 +315,19 @@ async function executeReplyActionTags(
   for (const match of matches) {
     const fullAction = match[1].toUpperCase();
     const playQuery = match[2]?.trim();
-    const modAction = match[3]?.toLowerCase();
-    const modTarget = match[4]?.trim();
+    const searchQuery = match[3]?.trim();
+    const modAction = match[4]?.toLowerCase();
+    const modTarget = match[5]?.trim();
+
+    if (fullAction.startsWith("SEARCH:") && searchQuery) {
+      try {
+        const answer = await searchWebAndAnswer(searchQuery, message.channelId);
+        if (answer) return answer;
+      } catch (err) {
+        console.error("[Text] Action SEARCH failed:", err);
+      }
+      continue;
+    }
 
     if (modAction && modTarget) {
       const synthetic =

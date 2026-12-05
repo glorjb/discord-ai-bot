@@ -84,6 +84,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   "  * Stop speaking / stop music -> append [[ACTION:STOP_AUDIO]]",
   "  * Play a song or artist -> append [[ACTION:PLAY:song or artist name]]",
   "  * Disconnect / mute / unmute / deafen / undeafen / kick a member -> append [[ACTION:MOD:disconnect:member name]] (or mute/unmute/deafen/undeafen/kick). Never claim you lack administrator privileges; let the bot execute and check permissions.",
+  "  * Search the live internet for real-time info (weather, news, scores, prices, current events) -> append [[ACTION:SEARCH:concise search query]]",
   "  Only append an action tag when the user is genuinely requesting that action.",
   "- Music Player: YouTube search with a 3-song button picker, YouTube playlists (up to 50 tracks), Spotify links, direct audio URLs, interactive Pause/Resume/Vote-Skip/Loop/Stop buttons, majority vote-skip among undeafened VC members, live /volume control, and hands-free voice commands ('OK JARVIS, play / skip / pause / resume / volume').",
   "- AI & Utilities: Text chat (@mention, replies, #bot-test) with Vision image reading, live web search (/search), free AI image generation (/imagine), channel summaries (/summarize, text channels only), /features, and /status.",
@@ -420,27 +421,90 @@ export async function generateReply(
   return reply;
 }
 
+async function fetchQuickWeather(query: string): Promise<string | null> {
+  if (!/(?:hava|weather|sıcaklık|sicaklik|derece|temperature|yağmur|yagmur)/i.test(query)) {
+    return null;
+  }
+  const cityMatch =
+    query.match(
+      /([A-Za-zÇĞİÖŞÜçğıöşü]+)(?:'?(?:da|de|ta|te|daki|deki))?\s+(?:hava|sıcaklık|sicaklik)/i
+    ) ??
+    query.match(/(?:weather|temperature)\s+(?:in\s+)?([A-Za-zÇĞİÖŞÜçğıöşü\s]{2,25})/i);
+  const rawCity = cityMatch?.[1]?.trim();
+  if (!rawCity) return null;
+  const cleanCity = rawCity
+    .replace(/['’]?(?:da|de|ta|te|daki|deki)$/i, "")
+    .trim();
+  if (!cleanCity || cleanCity.length < 2) return null;
+
+  try {
+    const res = await fetch(
+      `https://wttr.in/${encodeURIComponent(cleanCity)}?format=j1`,
+      { signal: AbortSignal.timeout(4_500) }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      current_condition?: Array<{
+        temp_C?: string;
+        FeelsLikeC?: string;
+        humidity?: string;
+        windspeedKmph?: string;
+        weatherDesc?: Array<{ value?: string }>;
+      }>;
+    };
+    const cc = data.current_condition?.[0];
+    if (!cc?.temp_C) return null;
+    const desc = cc.weatherDesc?.[0]?.value ?? "";
+    return `Live weather in ${cleanCity}: ${cc.temp_C}°C (feels like ${cc.FeelsLikeC ?? cc.temp_C}°C), ${desc}, humidity ${cc.humidity ?? "?"}%, wind ${cc.windspeedKmph ?? "?"} km/h.`;
+  } catch {
+    return null;
+  }
+}
+
 export async function searchWebAndAnswer(
   query: string,
   channelId: string
 ): Promise<string> {
-  const systemInstruction = `${buildSystemPrompt(channelId)}\nAnswer the user's web search query concisely using up-to-date facts. Never use emojis.`;
+  const systemInstruction = `${buildSystemPrompt(channelId)}\nAnswer the user's web search query concisely in 1-2 sentences using up-to-date facts. Never use emojis.`;
 
-  // Try Gemini with live Google Search grounding first
+  // Try Gemini with live Google Search grounding first (with 8s timeout so it never hangs)
   if (process.env.GEMINI_API_KEY) {
     try {
-      const text = await generateWithGemini(
-        [{ role: "user", content: `<user_message speaker="User">${query}</user_message>` }],
-        systemInstruction,
-        undefined,
-        true
+      const text = await withTimeout(
+        generateWithGemini(
+          [{ role: "user", content: `<user_message speaker="User">${query}</user_message>` }],
+          systemInstruction,
+          undefined,
+          true
+        ),
+        8_000,
+        "Gemini Google Search"
       );
       if (text) return stripEmojis(text);
     } catch (err) {
       console.warn(
-        "[AI] Gemini Google Search grounding failed, falling back to DuckDuckGo + Groq:",
+        "[AI] Gemini Google Search grounding failed, falling back to weather/DuckDuckGo + Groq:",
         (err as Error).message
       );
+    }
+  }
+
+  // Fast free live weather fallback (wttr.in)
+  const quickWeather = await fetchQuickWeather(query);
+  if (quickWeather) {
+    try {
+      const groqAnswer = await generateWithGroq(
+        [
+          {
+            role: "user",
+            content: `User asked: "${query}"\nLive weather data: ${quickWeather}\nSummarize this naturally in 1-2 short sentences in the user's language.`,
+          },
+        ],
+        systemInstruction
+      );
+      if (groqAnswer) return stripEmojis(groqAnswer);
+    } catch {
+      return quickWeather;
     }
   }
 
