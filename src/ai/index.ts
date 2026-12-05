@@ -1,5 +1,9 @@
 import type { Client } from "discord.js";
-import { tryHandleNaturalModCommand } from "../admin/mod";
+import {
+  executeModAction,
+  tryHandleNaturalModCommand,
+  type ModAction,
+} from "../admin/mod";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import {
   clearMusicQueue,
@@ -20,7 +24,12 @@ import {
   startLiveVoiceStream,
   stopMusicPlayback,
 } from "../voice";
-import { closeLiveSession, streamLiveReply } from "./live";
+import {
+  closeLiveSession,
+  streamLiveAudioReply,
+  streamLiveReply,
+  type LiveToolExecutor,
+} from "./live";
 import { generateReply } from "./llm";
 import { transcribeAudio } from "./stt";
 import { synthesizeSpeech } from "./tts";
@@ -410,12 +419,217 @@ async function tryHandleVoiceMusicCommand(
   return null;
 }
 
+const RANDOM_VOICE_PICKS = [
+  "The Weeknd Blinding Lights",
+  "Daft Punk Instant Crush",
+  "Kanye West Flashing Lights",
+  "Tame Impala The Less I Know The Better",
+  "Arctic Monkeys Do I Wanna Know",
+  "Mor ve Ötesi Bir Derdim Var",
+  "Duman Senden Daha Güzel",
+  "Manga Bir Kadın Çizeceksin",
+];
+
+function createLiveToolExecutor(utterance: VoiceUtterance): LiveToolExecutor {
+  return async (name, args) => {
+    const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
+
+    if (name === "stay_silent") {
+      endConversation(utterance.guildId, utterance.userId);
+      console.log(
+        `[AI] Gemini Live invoked stay_silent for ${utterance.username} — closing window silently`
+      );
+      return { result: "Conversation closed silently.", silent: true };
+    }
+
+    if (name === "leave_voice_channel") {
+      endConversation(utterance.guildId, utterance.userId);
+      setTimeout(() => {
+        leaveVoiceChannel(utterance.guildId);
+      }, 1800);
+      return { result: "Disconnecting J.A.R.V.I.S. from the voice channel now." };
+    }
+
+    if (name === "mod_member") {
+      if (!guild) {
+        return { result: "Server context unavailable." };
+      }
+      const action = String(args.action ?? "disconnect") as ModAction;
+      const target = String(args.target ?? "").trim();
+      const channelQuery = args.channel ? String(args.channel) : "";
+      const outcome = await executeModAction(
+        guild,
+        utterance.userId,
+        action,
+        target,
+        { channelQuery, turkish: false }
+      );
+      console.log(
+        `[AI] Gemini Live tool mod_member(${action}, ${target}) => ${outcome}`
+      );
+      return { result: outcome };
+    }
+
+    if (name === "play_music") {
+      const rawQuery = String(args.query ?? "").trim();
+      const query =
+        !rawQuery || rawQuery.toLowerCase() === "random"
+          ? RANDOM_VOICE_PICKS[
+              Math.floor(Math.random() * RANDOM_VOICE_PICKS.length)
+            ]
+          : rawQuery;
+      const played = await playTrackByQuery(
+        utterance.guildId,
+        query,
+        utterance.username
+      );
+      if (played) {
+        recordSongPlayed(utterance.guildId, utterance.userId, 1);
+        console.log(
+          `[AI] Gemini Live tool play_music("${query}") => ${played.track.title}`
+        );
+        return {
+          result: played.startedNow
+            ? `Now playing ${played.track.title}.`
+            : `Added ${played.track.title} to the queue.`,
+        };
+      }
+      return { result: `Could not find a playable track for "${query}".` };
+    }
+
+    if (name === "control_music") {
+      const action = String(args.action ?? "");
+      if (action === "pause") {
+        const ok = setMusicPausedState(utterance.guildId, true);
+        return {
+          result: ok ? "Music paused." : "Nothing is currently playing.",
+        };
+      }
+      if (action === "resume") {
+        const ok = setMusicPausedState(utterance.guildId, false);
+        return {
+          result: ok ? "Resumed playback." : "Playback is not paused.",
+        };
+      }
+      if (action === "skip") {
+        const skipped = await skipTrackNow(utterance.guildId);
+        return {
+          result: skipped
+            ? "Skipped to the next track."
+            : "Nothing is currently playing.",
+        };
+      }
+      if (action === "stop") {
+        stopMusicPlayback(utterance.guildId);
+        clearMusicQueue(utterance.guildId);
+        return { result: "Stopped music and cleared the queue." };
+      }
+      if (action === "volume_up") {
+        const v = setGuildVolume(
+          utterance.guildId,
+          getGuildVolume(utterance.guildId) + 15
+        );
+        return { result: `Volume raised to ${v} percent.` };
+      }
+      if (action === "volume_down") {
+        const v = setGuildVolume(
+          utterance.guildId,
+          getGuildVolume(utterance.guildId) - 15
+        );
+        return { result: `Volume lowered to ${v} percent.` };
+      }
+      if (action === "set_volume") {
+        const targetVol = Number(args.volume ?? getGuildVolume(utterance.guildId));
+        const v = setGuildVolume(utterance.guildId, targetVol);
+        return { result: `Volume set to ${v} percent.` };
+      }
+      return { result: `Unknown music control action: ${action}` };
+    }
+
+    return { result: `Unknown tool: ${name}` };
+  };
+}
+
 export const handleVoiceUtterance: SpeechHandler = async (
   utterance: VoiceUtterance
 ): Promise<Buffer | null> => {
   const totalStart = performance.now();
 
   try {
+    const activeWakeWord = getWakeWord(utterance.guildId);
+    const inActiveWindow =
+      !activeWakeWord ||
+      hasActiveConversation(utterance.guildId, utterance.userId);
+    const useLive =
+      Boolean(process.env.GEMINI_API_KEY) &&
+      (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+
+    // FAST PATH: Full Gemini 3.8 Live native audio-to-audio when the user is already
+    // in the active conversation window (or wake word is off). Zero Whisper STT latency
+    // and vastly better Turkish + English code-switching & member-name understanding!
+    if (useLive && inActiveWindow && utterance.pcm16kMono.length > 0) {
+      const liveStream = startLiveVoiceStream(utterance.guildId);
+      if (liveStream) {
+        try {
+          const liveResult = await streamLiveAudioReply(
+            utterance.guildId,
+            utterance.username,
+            utterance.pcm16kMono,
+            liveStream.pushPcm,
+            createLiveToolExecutor(utterance)
+          );
+          await liveStream.finish();
+          const totalMs = Math.round(performance.now() - totalStart);
+          const heard = liveResult.inputTranscript || "(Native Live Audio)";
+          console.log(
+            `[AI] Gemini 3.8 Live Audio (${utterance.username}) in="${heard}" tools=[${liveResult.toolNames.join(",")}] ` +
+              `(first audio: ${liveResult.firstAudioMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
+          );
+
+          if (liveResult.stayedSilent) {
+            return null;
+          }
+
+          if (activeWakeWord) {
+            if (
+              liveResult.inputTranscript &&
+              END_CONVERSATION_PATTERN.test(liveResult.inputTranscript)
+            ) {
+              endConversation(utterance.guildId, utterance.userId);
+            } else if (
+              hasActiveConversation(utterance.guildId, utterance.userId)
+            ) {
+              refreshConversation(utterance.guildId, utterance.userId);
+            }
+          }
+
+          for (const listener of voiceEventListeners) {
+            try {
+              listener({
+                guildId: utterance.guildId,
+                username: utterance.username,
+                transcript: heard,
+                reply: liveResult.transcript || "(Live Audio)",
+                sttMs: 0,
+                llmMs: liveResult.firstAudioMs,
+                ttsMs: Math.max(0, liveResult.totalMs - liveResult.firstAudioMs),
+              });
+            } catch {
+              // ignore
+            }
+          }
+
+          return null;
+        } catch (err) {
+          await liveStream.finish();
+          console.warn(
+            "[AI] Gemini 3.8 Live native audio failed, falling back to Whisper pipeline:",
+            (err as Error).message
+          );
+        }
+      }
+    }
+
     const sttStart = performance.now();
     const transcript = await transcribeAudio(
       utterance.wavBuffer,
@@ -434,7 +648,6 @@ export const handleVoiceUtterance: SpeechHandler = async (
       `[AI] STT (${sttMs}ms) ${utterance.username}: "${transcript}"`
     );
 
-    const activeWakeWord = getWakeWord(utterance.guildId);
     let prompt = transcript;
     let wakeWordOnly = false;
     if (activeWakeWord) {
@@ -504,9 +717,61 @@ export const handleVoiceUtterance: SpeechHandler = async (
     const llmStart = performance.now();
     let reply = "";
 
-    const useLive =
-      Boolean(process.env.GEMINI_API_KEY) &&
-      (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+    // If user woke J.A.R.V.I.S. AND gave a full command/question in one breath
+    // ("OK Jarvis, Yiğit'i voice chatten atar mısın?"), send the ORIGINAL RAW AUDIO
+    // directly to Gemini 3.8 Live so it hears real voices & runs native tools in Charon voice!
+    if (useLive && !wakeWordOnly && utterance.pcm16kMono.length > 0) {
+      const liveStream = startLiveVoiceStream(utterance.guildId);
+      if (liveStream) {
+        try {
+          const liveResult = await streamLiveAudioReply(
+            utterance.guildId,
+            utterance.username,
+            utterance.pcm16kMono,
+            liveStream.pushPcm,
+            createLiveToolExecutor(utterance)
+          );
+          await liveStream.finish();
+          const totalMs = Math.round(performance.now() - totalStart);
+          console.log(
+            `[AI] Gemini 3.8 Live Wake+Audio (${utterance.username}) tools=[${liveResult.toolNames.join(",")}] ` +
+              `(first audio: ${liveResult.firstAudioMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
+          );
+
+          if (
+            !liveResult.stayedSilent &&
+            activeWakeWord &&
+            hasActiveConversation(utterance.guildId, utterance.userId)
+          ) {
+            refreshConversation(utterance.guildId, utterance.userId);
+          }
+
+          for (const listener of voiceEventListeners) {
+            try {
+              listener({
+                guildId: utterance.guildId,
+                username: utterance.username,
+                transcript: liveResult.inputTranscript || transcript,
+                reply: liveResult.transcript || "(Live Audio)",
+                sttMs,
+                llmMs: liveResult.firstAudioMs,
+                ttsMs: Math.max(0, liveResult.totalMs - liveResult.firstAudioMs),
+              });
+            } catch {
+              // ignore
+            }
+          }
+
+          return null;
+        } catch (err) {
+          await liveStream.finish();
+          console.warn(
+            "[AI] Gemini 3.8 Live wake+audio failed, falling back to text pipeline:",
+            (err as Error).message
+          );
+        }
+      }
+    }
 
     const guild = aiClientRef?.guilds.cache.get(utterance.guildId);
     const modReply =
@@ -521,7 +786,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
     if (musicReply) {
       reply = musicReply;
     } else if (useLive) {
-      // Use Gemini Live (same Charon voice!) for BOTH wake-word ack AND conversation replies
+      // Use Gemini Live (same Charon voice!) for wake-word ack & fallback text turns
       const shortSpeaker = utterance.username.split(" (")[0].trim();
       const livePrompt = wakeWordOnly
         ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with a crisp 2-3 word acknowledgment addressing ${shortSpeaker} specifically — e.g. "Yes, ${shortSpeaker}?" (or "Efendim, ${shortSpeaker}?" if they spoke Turkish).`
@@ -533,7 +798,8 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.guildId,
             utterance.username,
             livePrompt,
-            liveStream.pushPcm
+            liveStream.pushPcm,
+            createLiveToolExecutor(utterance)
           );
           await liveStream.finish();
           const totalMs = Math.round(performance.now() - totalStart);

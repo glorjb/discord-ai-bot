@@ -31,7 +31,7 @@ import {
 } from "../storage/settings";
 import type { SpeechHandler, VoiceUtterance } from "../types";
 import { AudioMixer } from "./mixer";
-import { pcm48kStereoTo16kMonoWav } from "./wav";
+import { pcm48kStereoTo16kMonoPcm, pcmToWav } from "./wav";
 
 const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
@@ -792,12 +792,14 @@ function attachReceiver(
       }
       const username = resolveMemberName(userId, displayName);
 
+      const pcm16kMono = pcm48kStereoTo16kMonoPcm(pcmBuffer);
       const utterance: VoiceUtterance = {
         guildId,
         channelId,
         userId,
         username,
-        wavBuffer: pcm48kStereoTo16kMonoWav(pcmBuffer),
+        pcm16kMono,
+        wavBuffer: pcmToWav(pcm16kMono, 16000, 1, 16),
         durationMs,
       };
 

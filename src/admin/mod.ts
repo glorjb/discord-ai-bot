@@ -274,7 +274,7 @@ export function findVoiceChannelByName(
   );
 }
 
-type ModAction =
+export type ModAction =
   | "disconnect"
   | "move"
   | "mute"
@@ -533,6 +533,25 @@ export async function tryHandleNaturalModCommand(
 
   if (!action) return null;
 
+  return executeModAction(guild, actorUserId, action, targetQuery, {
+    channelQuery,
+    turkish: tr,
+  });
+}
+
+/**
+ * Shared moderation executor used by both natural-language commands and Gemini 3.8 Live tool calls.
+ */
+export async function executeModAction(
+  guild: Guild,
+  actorUserId: string,
+  action: ModAction,
+  targetQuery: string,
+  options?: { channelQuery?: string; turkish?: boolean }
+): Promise<string> {
+  const tr = options?.turkish ?? false;
+  const channelQuery = options?.channelQuery ?? "";
+
   const actorMember =
     guild.members.cache.get(actorUserId) ??
     (await guild.members.fetch(actorUserId).catch(() => null));
@@ -683,7 +702,7 @@ export async function tryHandleNaturalModCommand(
     );
   }
 
-  return null;
+  return tr ? "İşlem tamamlanamadı." : "Action could not be completed.";
 }
 
 export function registerModHandlers(client: Client): void {

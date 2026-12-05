@@ -3,6 +3,7 @@ export interface VoiceUtterance {
   channelId: string;
   userId: string;
   username: string;
+  pcm16kMono: Buffer;
   wavBuffer: Buffer;
   durationMs: number;
 }
