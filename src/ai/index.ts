@@ -20,6 +20,7 @@ import {
   getGuildVolume,
   leaveVoiceChannel,
   onVoiceSessionCleanup,
+  setBargeInChecker,
   setGuildVolume,
   startLiveVoiceStream,
   stopMusicPlayback,
@@ -28,6 +29,7 @@ import {
   closeLiveSession,
   streamLiveAudioReply,
   streamLiveReply,
+  warmLiveSession,
   type LiveToolExecutor,
 } from "./live";
 import { generateReply } from "./llm";
@@ -72,6 +74,8 @@ const CONVERSATION_WINDOW_MS = 18_000;
 
 const guildWakeWords = new Map<string, string | null>();
 const activeConversations = new Map<string, number>();
+// Cache Charon 48kHz stereo PCM wake acknowledgments per user+lang for instant 0ms replies
+const wakeAckCache = new Map<string, { pcm: Buffer; text: string }>();
 let aiClientRef: Client | null = null;
 
 // Only treat as a side conversation when the speaker explicitly opens by addressing another friend by name
@@ -80,6 +84,10 @@ const FRIEND_ADDRESS_PATTERN =
 
 export function setAiClient(client: Client): void {
   aiClientRef = client;
+  setBargeInChecker(
+    (guildId, userId) =>
+      !getWakeWord(guildId) || hasActiveConversation(guildId, userId)
+  );
   onVoiceSessionCleanup((guildId) => {
     closeLiveSession(guildId);
   });
@@ -586,7 +594,12 @@ export const handleVoiceUtterance: SpeechHandler = async (
               `(first audio: ${liveResult.firstAudioMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
           );
 
-          if (liveResult.stayedSilent) {
+          if (liveResult.stayedSilent || liveResult.interrupted) {
+            if (liveResult.interrupted) {
+              console.log(
+                `[AI] Gemini 3.8 Live turn interrupted cleanly by barge-in`
+              );
+            }
             return null;
           }
 
@@ -738,6 +751,13 @@ export const handleVoiceUtterance: SpeechHandler = async (
               `(first audio: ${liveResult.firstAudioMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`
           );
 
+          if (liveResult.interrupted) {
+            console.log(
+              `[AI] Gemini 3.8 Live wake+audio turn interrupted cleanly by barge-in`
+            );
+            return null;
+          }
+
           if (
             !liveResult.stayedSilent &&
             activeWakeWord &&
@@ -786,22 +806,91 @@ export const handleVoiceUtterance: SpeechHandler = async (
     if (musicReply) {
       reply = musicReply;
     } else if (useLive) {
-      // Use Gemini Live (same Charon voice!) for wake-word ack & fallback text turns
+      // Instant 0ms Charon wake-word ack from RAM cache on repeat wake calls!
       const shortSpeaker = utterance.username.split(" (")[0].trim();
+      const wakeIsTurkish = /\b(?:tamam|okey|ey)\b/i.test(transcript);
+      const wakeCacheKey = `${utterance.userId}:${wakeIsTurkish ? "tr" : "en"}`;
+
+      if (wakeWordOnly && wakeAckCache.has(wakeCacheKey)) {
+        const cached = wakeAckCache.get(wakeCacheKey)!;
+        const liveStream = startLiveVoiceStream(utterance.guildId);
+        if (liveStream) {
+          liveStream.pushPcm(cached.pcm);
+          void warmLiveSession(utterance.guildId);
+          await liveStream.finish();
+          const totalMs = Math.round(performance.now() - totalStart);
+          console.log(
+            `[AI] Cached Charon Wake Ack (${utterance.username}, 0ms LLM/TTS, total: ${totalMs}ms): "${cached.text}"`
+          );
+          if (
+            activeWakeWord &&
+            hasActiveConversation(utterance.guildId, utterance.userId)
+          ) {
+            refreshConversation(utterance.guildId, utterance.userId);
+          }
+          for (const listener of voiceEventListeners) {
+            try {
+              listener({
+                guildId: utterance.guildId,
+                username: utterance.username,
+                transcript,
+                reply: cached.text,
+                sttMs,
+                llmMs: 0,
+                ttsMs: 0,
+              });
+            } catch {
+              // ignore
+            }
+          }
+          return null;
+        }
+      }
+
+      // Use Gemini Live (same Charon voice!) for wake-word ack & fallback text turns
       const livePrompt = wakeWordOnly
-        ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with a crisp 2-3 word acknowledgment addressing ${shortSpeaker} specifically — e.g. "Yes, ${shortSpeaker}?" (or "Efendim, ${shortSpeaker}?" if they spoke Turkish).`
+        ? wakeIsTurkish
+          ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Efendim, ${shortSpeaker}?" in natural Turkish.`
+          : `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Yes, ${shortSpeaker}?" in crisp English.`
         : prompt;
       const liveStream = startLiveVoiceStream(utterance.guildId);
       if (liveStream) {
+        const ackChunks: Buffer[] = [];
         try {
           const liveResult = await streamLiveReply(
             utterance.guildId,
             utterance.username,
             livePrompt,
-            liveStream.pushPcm,
+            (chunk) => {
+              if (wakeWordOnly) ackChunks.push(chunk);
+              liveStream.pushPcm(chunk);
+            },
             createLiveToolExecutor(utterance)
           );
           await liveStream.finish();
+
+          if (liveResult.interrupted) {
+            console.log(
+              `[AI] Gemini Live reply interrupted cleanly by barge-in`
+            );
+            return null;
+          }
+
+          if (wakeWordOnly && ackChunks.length > 0 && !liveResult.interrupted) {
+            const fullAck = Buffer.concat(ackChunks);
+            // Only cache short clean wake acks (< 3 seconds of 48kHz stereo PCM)
+            if (fullAck.length > 19200 && fullAck.length < 48000 * 4 * 3) {
+              wakeAckCache.set(wakeCacheKey, {
+                pcm: fullAck,
+                text:
+                  liveResult.transcript ||
+                  (wakeIsTurkish
+                    ? `Efendim, ${shortSpeaker}?`
+                    : `Yes, ${shortSpeaker}?`),
+              });
+            }
+          }
+
           const totalMs = Math.round(performance.now() - totalStart);
           console.log(
             `[AI] Gemini Live (first audio: ${liveResult.firstAudioMs}ms, turn: ${liveResult.totalMs}ms, total: ${totalMs}ms): "${liveResult.transcript}"`

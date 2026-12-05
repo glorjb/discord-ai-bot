@@ -22,7 +22,7 @@ import {
 } from "discord.js";
 import { OpusEncoder } from "@discordjs/opus";
 import ffmpegStatic from "ffmpeg-static";
-import { warmLiveSession } from "../ai/live";
+import { interruptLiveTurn, warmLiveSession } from "../ai/live";
 import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
 import {
@@ -38,9 +38,13 @@ const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
 const MIN_UTTERANCE_MS = 320;
-const SILENCE_DURATION_MS = 500;
+const SILENCE_DURATION_MS = 380;
 const MAX_CAPTURE_MS = 12_000;
 const MIN_SPEECH_RMS = 280;
+const BARGE_IN_ACTIVE_MS = 240;
+const BARGE_IN_ACTIVE_RMS = 520;
+const BARGE_IN_LOUD_MS = 380;
+const BARGE_IN_LOUD_RMS = 850;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -121,6 +125,13 @@ interface GuildVoiceSession {
 const sessions = new Map<string, GuildVoiceSession>();
 const cleanupListeners: Array<(guildId: string) => void> = [];
 let registeredSpeechHandler: SpeechHandler | null = null;
+let bargeInChecker: ((guildId: string, userId: string) => boolean) | null = null;
+
+export function setBargeInChecker(
+  checker: (guildId: string, userId: string) => boolean
+): void {
+  bargeInChecker = checker;
+}
 
 export const joinCommand = new SlashCommandBuilder()
   .setName("join")
@@ -731,7 +742,6 @@ function attachReceiver(
   const { connection, guildId, channelId, activeCaptures } = session;
 
   connection.receiver.speaking.on("start", (userId) => {
-    if (isBotSpeaking(guildId)) return;
     if (activeCaptures.has(userId)) return;
 
     const guild = client.guilds.cache.get(guildId);
@@ -755,6 +765,8 @@ function attachReceiver(
     const opusDecoder = new OpusEncoder(SAMPLE_RATE, CHANNELS);
     const pcmChunks: Buffer[] = [];
     let captureFinished = false;
+    let totalCapturedBytes = 0;
+    let didBargeIn = false;
 
     const finishCapture = async () => {
       if (captureFinished) return;
@@ -767,7 +779,9 @@ function attachReceiver(
         // ignore
       }
 
-      if (isBotSpeaking(guildId)) return;
+      // If J.A.R.V.I.S. is STILL speaking (meaning audio wasn't strong enough to barge in,
+      // e.g. quiet headset echo), ignore it so he doesn't answer his own echo.
+      if (isBotSpeaking(guildId) && !didBargeIn) return;
 
       const pcmBuffer = Buffer.concat(pcmChunks);
       const durationMs = Math.round(pcmBuffer.length / BYTES_PER_MS);
@@ -826,6 +840,31 @@ function attachReceiver(
         const pcm = opusDecoder.decode(packet);
         if (pcm && pcm.length > 0) {
           pcmChunks.push(pcm);
+          totalCapturedBytes += pcm.length;
+
+          // Barge-in: allow users to cut J.A.R.V.I.S. off mid-sentence once sustained human speech is detected
+          if (!didBargeIn && isBotSpeaking(guildId)) {
+            const elapsedMs = totalCapturedBytes / BYTES_PER_MS;
+            const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? true;
+            const minMs = isActiveSpeaker
+              ? BARGE_IN_ACTIVE_MS
+              : BARGE_IN_LOUD_MS;
+            const minRms = isActiveSpeaker
+              ? BARGE_IN_ACTIVE_RMS
+              : BARGE_IN_LOUD_RMS;
+
+            if (elapsedMs >= minMs) {
+              const rms = computePcmRms(Buffer.concat(pcmChunks));
+              if (rms >= minRms) {
+                didBargeIn = true;
+                stopVoicePlayback(guildId);
+                interruptLiveTurn(guildId);
+                console.log(
+                  `[Voice] Barge-in by ${cachedMember?.displayName ?? userId} (${Math.round(elapsedMs)}ms, RMS ${Math.round(rms)}) — interrupted J.A.R.V.I.S.`
+                );
+              }
+            }
+          }
         }
       } catch {
         // Silently skip single corrupted DAVE/Opus packet and keep capturing the rest of the sentence

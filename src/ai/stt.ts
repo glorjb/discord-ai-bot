@@ -1,3 +1,4 @@
+import { GoogleGenAI } from "@google/genai";
 import Groq, { toFile } from "groq-sdk";
 import {
   getSavedGuildSettings,
@@ -42,6 +43,7 @@ export function setGuildSttLanguage(
 }
 
 let groqClient: Groq | null = null;
+let geminiSttClient: GoogleGenAI | null = null;
 
 function getGroqClient(): Groq {
   if (!groqClient) {
@@ -49,9 +51,53 @@ function getGroqClient(): Groq {
     if (!apiKey) {
       throw new Error("Missing GROQ_API_KEY environment variable.");
     }
-    groqClient = new Groq({ apiKey });
+    // maxRetries: 0 prevents groq-sdk from silently sleeping 10+ seconds on 429 Retry-After!
+    groqClient = new Groq({ apiKey, maxRetries: 0, timeout: 3_500 });
   }
   return groqClient;
+}
+
+function getGeminiSttClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  if (!geminiSttClient) {
+    geminiSttClient = new GoogleGenAI({ apiKey });
+  }
+  return geminiSttClient;
+}
+
+async function transcribeWithGeminiFallback(wavBuffer: Buffer): Promise<string> {
+  const ai = getGeminiSttClient();
+  if (!ai) return "";
+  try {
+    const model = process.env.GEMINI_TEXT_MODEL?.trim() || "gemini-3.8-flash";
+    const res = await ai.models.generateContent({
+      model,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: {
+                mimeType: "audio/wav",
+                data: wavBuffer.toString("base64"),
+              },
+            },
+            {
+              text: "Transcribe the spoken words accurately in the original language (English, Turkish, Spanish, or Italian). Return ONLY the exact transcript text, or an empty string if there is only noise/silence.",
+            },
+          ],
+        },
+      ],
+    });
+    return cleanTranscript(res.text ?? "");
+  } catch (err) {
+    console.warn(
+      "[STT] Gemini audio fallback failed:",
+      (err as Error).message
+    );
+    return "";
+  }
 }
 
 const NOISE_ONLY_PATTERN = /^[\s.,!?;:'"()[\]{}\-–—…~`*]+$/;
@@ -150,18 +196,27 @@ export async function transcribeAudio(
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
   const language = getGuildSttLanguage(guildId) || undefined;
-  // Default to full whisper-large-v3 (32 decoder layers vs 4 in turbo) for much better
-  // Turkish + English code-switching ("OK Jarvis", "Yiğit'i voice chatten atar mısın").
-  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
+  // Use fast whisper-large-v3-turbo (~200ms) for wake-word detection because full
+  // active-window conversations bypass Whisper and go directly to Gemini 3.8 Live native audio.
+  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
 
-  const response = (await groq.audio.transcriptions.create({
-    file,
-    model: sttModel,
-    response_format: "verbose_json",
-    temperature: 0,
-    ...(language ? { language } : {}),
-    prompt: STT_VOCAB_PROMPT,
-  })) as unknown as VerboseTranscription;
+  let response: VerboseTranscription;
+  try {
+    response = (await groq.audio.transcriptions.create({
+      file,
+      model: sttModel,
+      response_format: "verbose_json",
+      temperature: 0,
+      ...(language ? { language } : {}),
+      prompt: STT_VOCAB_PROMPT,
+    })) as unknown as VerboseTranscription;
+  } catch (err) {
+    const msg = (err as Error).message || String(err);
+    console.warn(
+      `[STT] Groq Whisper failed (${msg}) — switching immediately to Gemini audio fallback`
+    );
+    return transcribeWithGeminiFallback(wavBuffer);
+  }
 
   // Drop languages outside English, Turkish, Spanish, and Italian
   if (response.language) {
