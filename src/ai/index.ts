@@ -67,7 +67,7 @@ let aiClientRef: Client | null = null;
 
 // Only treat as a side conversation when the speaker explicitly opens by addressing another friend by name
 const FRIEND_ADDRESS_PATTERN =
-  /^(?:hey\s+|ey\s+)?(?:arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
+  /^(?:hey\s+|ey\s+)?(?:umut|arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
 
 export function setAiClient(client: Client): void {
   aiClientRef = client;

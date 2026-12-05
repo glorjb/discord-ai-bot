@@ -404,6 +404,12 @@ export async function playAudioBuffer(
       finish(err);
     });
 
+    ffmpeg.on("close", (code) => {
+      if (code && code !== 0 && !settled) {
+        finish();
+      }
+    });
+
     ffmpeg.stderr.on("data", (data: Buffer) => {
       const msg = data.toString().trim();
       if (msg) console.error(`[Voice] TTS FFmpeg stderr: ${msg}`);
@@ -729,6 +735,10 @@ function attachReceiver(
     if (activeCaptures.has(userId)) return;
 
     const guild = client.guilds.cache.get(guildId);
+    const botVoice = guild?.members.me?.voice;
+    // Pause listening when server-muted or server-deafened so zero STT tokens are wasted
+    if (botVoice?.mute || botVoice?.deaf) return;
+
     const cachedMember = guild?.members.cache.get(userId);
     if (cachedMember?.user.bot) return;
 
@@ -928,6 +938,17 @@ export function registerVoiceHandlers(
     const guildId = newState.guild.id;
     const session = sessions.get(guildId);
     if (!session) return;
+
+    // Keep session synced if an admin drags J.A.R.V.I.S. to another VC or disconnects him
+    if (newState.id === client.user?.id) {
+      if (!newState.channelId) {
+        cleanupSession(guildId);
+        return;
+      }
+      if (newState.channelId !== session.channelId) {
+        session.channelId = newState.channelId;
+      }
+    }
 
     const botChannel = newState.guild.channels.cache.get(session.channelId);
     if (!botChannel || !botChannel.isVoiceBased()) return;

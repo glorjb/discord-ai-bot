@@ -156,20 +156,33 @@ export function formatStatsForPrompt(guildId?: string): string {
   return `\n\n<live_server_stats>\n${lines}\n</live_server_stats>`;
 }
 
+export function flushAllActiveVoiceSessions(): void {
+  for (const key of [...activeVoiceJoins.keys()]) {
+    const sep = key.indexOf(":");
+    if (sep === -1) continue;
+    flushVoiceSession(key.slice(0, sep), key.slice(sep + 1));
+  }
+}
+
 export function registerStatsTracker(client: Client): void {
-  // Seed already-connected VC members when bot starts
+  // Seed already-connected VC members via guild.voiceStates.cache (works without GuildMembers intent)
   client.once(Events.ClientReady, () => {
     const now = Date.now();
     for (const guild of client.guilds.cache.values()) {
-      for (const ch of guild.channels.cache.values()) {
-        if (!ch.isVoiceBased()) continue;
-        for (const member of ch.members.values()) {
-          if (member.user.bot) continue;
-          activeVoiceJoins.set(`${guild.id}:${member.id}`, now);
-        }
+      for (const vs of guild.voiceStates.cache.values()) {
+        if (!vs.channelId) continue;
+        if (vs.id === client.user?.id || vs.member?.user.bot) continue;
+        activeVoiceJoins.set(`${guild.id}:${vs.id}`, now);
       }
     }
   });
+
+  // Flush active VC time to disk on graceful shutdown / pm2 restart
+  const onShutdown = () => {
+    flushAllActiveVoiceSessions();
+  };
+  process.once("SIGINT", onShutdown);
+  process.once("SIGTERM", onShutdown);
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     const member = newState.member ?? oldState.member;

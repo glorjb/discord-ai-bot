@@ -374,18 +374,18 @@ export function startDashboardApi(client: Client): http.Server {
             mute: boolean;
             deaf: boolean;
           }> = [];
-          for (const ch of guild.channels.cache.values()) {
-            if (!ch.isVoiceBased()) continue;
-            for (const m of ch.members.values()) {
-              if (m.user.bot) continue;
-              voiceMembers.push({
-                id: m.id,
-                name: resolveMemberName(m.id, m.displayName),
-                channelId: ch.id,
-                mute: Boolean(m.voice.mute),
-                deaf: Boolean(m.voice.deaf),
-              });
-            }
+          for (const vs of guild.voiceStates.cache.values()) {
+            if (!vs.channelId) continue;
+            if (vs.id === client.user?.id || vs.member?.user.bot) continue;
+            const fallbackName =
+              vs.member?.displayName ?? vs.member?.user.username ?? vs.id;
+            voiceMembers.push({
+              id: vs.id,
+              name: resolveMemberName(vs.id, fallbackName),
+              channelId: vs.channelId,
+              mute: Boolean(vs.mute),
+              deaf: Boolean(vs.deaf),
+            });
           }
           sendJson(res, 200, {
             id: guild.id,

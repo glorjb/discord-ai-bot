@@ -289,7 +289,7 @@ export const modCommand = new SlashCommandBuilder()
   );
 
 function looksTurkish(text: string): boolean {
-  return /[çğıöşüİ]|(?:sesten|odadan|at|taşı|tasi|sustur|sağır|sagir|sunucudan|kanalına|kanalina|susturmayı|kaldır|kaldir)/i.test(
+  return /[çğıöşüİ]|\b(?:sesten|odadan|at|atar|atsana|cikar|cikarir|tasi|sustur|sagir|sunucudan|kanalina|susturmayi|kaldir|buradan)\b/i.test(
     text
   );
 }
@@ -329,43 +329,59 @@ export async function tryHandleNaturalModCommand(
       ""
     )
     .replace(
-      /(?:[,\s]+(?:please|pls|now|right\s+now|bro|man|jarvis|lütfen|lutfen|kanka))+[.!?\s]*$/i,
+      /(?:[,\s]+(?:please|pls|now|right\s+now|bro|man|lütfen|lutfen|kanka))+[.!?\s]*$/i,
       ""
     )
     .trim();
 
-  // MOVE: "move X to Y" or "X'i Y'ye taşı"
-  const moveEn = coreText.match(/^move\s+(.+?)\s+to\s+(.+?)[.!?\s]*$/i);
-  const moveTr = coreText.match(
-    /^(.+?)\s+(.+?)\s+(?:kanalına|kanalina|odasına|odasina)?\s*(?:taşı|tasi|at)[.!?\s]*$/i
-  );
-
-  // DISCONNECT: "disconnect X" / "dc X" / "kick X from (the) vc/voice chat/voice channel" / "X'i sesten at"
-  const dcEn = coreText.match(
-    /^(?:disconnect|dc|kick)\s+(.+?)(?:\s+from\s+(?:the\s+)?(?:vc|voice\s*channel|voice\s*chat|voice|call))?[.!?\s]*$/i
-  );
-  const dcTr = coreText.match(
-    /^(.+?)\s+(?:sesten|vc(?:'?den|den)?|sesliden|odadan|voice\s*chat(?:'?ten|ten)?)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|çıkar(?:ır\s*mısın|ir\s*misin|sana)?|cikar(?:ir\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
-  );
-
-  // KICK FROM SERVER: "kick X from server" / "sunucudan at X" / "X'i sunucudan at(ar mısın)"
+  // 1. KICK FROM SERVER (explicitly mentions "server" / "sunucudan")
   const kickServerEn = coreText.match(
-    /^kick\s+(.+?)\s+from\s+(?:the\s+)?server[.!?\s]*$/i
+    /^kick\s+(.+?)\s+(?:from|out\s+of)\s+(?:the\s+|this\s+)?server[.!?\s]*$/i
   );
   const kickServerTr = coreText.match(
     /^(.+?)\s+(?:sunucudan|serverdan)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
   );
 
-  // MUTE / UNMUTE
+  // 2. DISCONNECT FROM VC (English: "disconnect X", "dc X", "kick X from/out of (the/this) vc/voice/voice chat/voice channel/call")
+  const dcEnVoice = coreText.match(
+    /^(?:disconnect|dc|kick|remove)\s+(.+?)\s+(?:from|out\s+of)\s+(?:the\s+|this\s+)?(?:vc|voice\s*channel|voice\s*chat|voice|channel|call)[.!?\s]*$/i
+  );
+  const dcEnSimple = coreText.match(
+    /^(?:disconnect|dc)\s+(.+?)[.!?\s]*$/i
+  );
+  const kickEnBare = coreText.match(/^kick\s+(.+?)[.!?\s]*$/i);
+
+  // DISCONNECT FROM VC (Turkish: "X'i sesten / vc'den / voice chatten / odadan at/çıkar" OR short "umutu çıkar" / "yiğiti at")
+  const dcTr = coreText.match(
+    /^(.+?)\s+(?:sesten|vc(?:\s*'?den|'?den|den)?|sesliden|sesli(?:den|\s+sohbetten|\s+kanaldan)|odadan|buradan|voice\s*chat(?:'?ten|ten)?|voice(?:'?tan|tan|'?ten|ten)?)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|çıkar(?:ır\s*mısın|ir\s*misin|sana)?|cikar(?:ir\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
+  );
+  const dcTrBare = coreText.match(
+    /^(\S+(?:\s+\S+)?)\s+(?:çıkar(?:ır\s*mısın|ir\s*misin|sana)?|cikar(?:ir\s*misin|sana)?|at(?:ar\s*mısın|ar\s*misin|sana)?)[.!?\s]*$/i
+  );
+
+  // 3. MOVE TO ANOTHER VC ("move X to Y" or "X'i Y kanalına taşı")
+  const moveEn = coreText.match(/^move\s+(.+?)\s+to\s+(.+?)[.!?\s]*$/i);
+  const moveTr = coreText.match(
+    /^(.+?)\s+(.+?)\s+(?:kanalına|kanalina|odasına|odasina)\s*(?:taşı|tasi|at)(?:r\s*mısın|r\s*misin|sana)?[.!?\s]*$/i
+  );
+  const moveTrExplicit = coreText.match(
+    /^(.+?)\s+(.+?)\s+(?:taşı|tasi)(?:r\s*mısın|r\s*misin|sana)?[.!?\s]*$/i
+  );
+
+  // 4. MUTE / UNMUTE
   const muteEn = coreText.match(/^(unmute|mute)\s+(.+?)[.!?\s]*$/i);
-  const muteTr = coreText.match(/^(.+?)\s+(?:sustur|mutele)[.!?\s]*$/i);
+  const muteTr = coreText.match(
+    /^(.+?)\s+(?:sustur|mutele)(?:ur\s*musun|ar\s*mısın|sana)?[.!?\s]*$/i
+  );
   const unmuteTr = coreText.match(
     /^(.+?)\s+(?:susturmayı kaldır|susturmayi kaldir|mutesini aç|mutesini ac|sesini aç|sesini ac)[.!?\s]*$/i
   );
 
-  // DEAFEN / UNDEAFEN
+  // 5. DEAFEN / UNDEAFEN
   const deafEn = coreText.match(/^(undeafen|deafen)\s+(.+?)[.!?\s]*$/i);
-  const deafTr = coreText.match(/^(.+?)\s+(?:sağırlaştır|sagirlastir)[.!?\s]*$/i);
+  const deafTr = coreText.match(
+    /^(.+?)\s+(?:sağırlaştır|sagirlastir)(?:ır\s*mısın|ir\s*misin|sana)?[.!?\s]*$/i
+  );
 
   if (kickServerEn) {
     action = "kick";
@@ -373,24 +389,41 @@ export async function tryHandleNaturalModCommand(
   } else if (kickServerTr) {
     action = "kick";
     targetQuery = kickServerTr[1];
+  } else if (dcEnVoice) {
+    action = "disconnect";
+    targetQuery = dcEnVoice[1];
+  } else if (dcEnSimple) {
+    action = "disconnect";
+    targetQuery = dcEnSimple[1];
+  } else if (dcTr) {
+    action = "disconnect";
+    targetQuery = dcTr[1];
   } else if (moveEn) {
     action = "move";
     targetQuery = moveEn[1];
     channelQuery = moveEn[2];
-  } else if (dcTr) {
-    action = "disconnect";
-    targetQuery = dcTr[1];
-  } else if (moveTr && !dcTr) {
+  } else if (moveTr) {
     action = "move";
     targetQuery = moveTr[1];
     channelQuery = moveTr[2];
-  } else if (dcEn) {
-    const mentionsVoice = /from\s+(?:the\s+)?(?:vc|voice|call)/i.test(coreText);
-    action =
-      coreText.toLowerCase().startsWith("kick") && !mentionsVoice
-        ? "kick"
-        : "disconnect";
-    targetQuery = dcEn[1];
+  } else if (moveTrExplicit) {
+    action = "move";
+    targetQuery = moveTrExplicit[1];
+    channelQuery = moveTrExplicit[2];
+  } else if (dcTrBare) {
+    // Only treat bare "<word> çıkar/at" as disconnect if <word> isn't a leave-channel noun
+    const candidate = normalizeName(dcTrBare[1]);
+    const isChannelWord =
+      /^(?:ses|sesten|vc|odadan|kanaldan|sohbetten|buradan|sesliden|voice|muzik|sarki|cik)$/.test(
+        candidate
+      );
+    if (!isChannelWord) {
+      action = "disconnect";
+      targetQuery = dcTrBare[1];
+    }
+  } else if (kickEnBare) {
+    action = "kick";
+    targetQuery = kickEnBare[1];
   } else if (unmuteTr) {
     action = "unmute";
     targetQuery = unmuteTr[1];

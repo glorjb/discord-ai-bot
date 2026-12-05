@@ -556,10 +556,18 @@ async function castSkipVote(
   }
 
   const eligibleIds = new Set(
-    botVoiceChannel.members
-      .filter((m) => !m.user.bot && !m.voice.deaf)
-      .map((m) => m.id)
+    guild.voiceStates.cache
+      .filter(
+        (vs) =>
+          vs.channelId === botVoiceChannel.id &&
+          vs.id !== guild.client.user?.id &&
+          !vs.member?.user.bot &&
+          !vs.deaf
+      )
+      .map((vs) => vs.id)
   );
+  // Ensure the voter themselves is always counted
+  eligibleIds.add(member.id);
 
   for (const voterId of [...state.skipVotes]) {
     if (!eligibleIds.has(voterId)) {
