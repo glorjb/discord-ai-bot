@@ -3,6 +3,7 @@ import {
   Events,
   GuildMember,
   MessageFlags,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   type Client,
   type Guild,
@@ -137,9 +138,41 @@ export function findVoiceChannelByName(
   );
 }
 
+type ModAction =
+  | "disconnect"
+  | "move"
+  | "mute"
+  | "unmute"
+  | "deafen"
+  | "undeafen"
+  | "kick";
+
+function hasDiscordModPermission(
+  actor: GuildMember | null,
+  action: ModAction
+): boolean {
+  if (!actor) return false;
+  if (isBotAdmin(actor.id)) return true;
+  if (actor.permissions.has(PermissionFlagsBits.Administrator)) return true;
+
+  switch (action) {
+    case "disconnect":
+    case "move":
+      return actor.permissions.has(PermissionFlagsBits.MoveMembers);
+    case "mute":
+    case "unmute":
+      return actor.permissions.has(PermissionFlagsBits.MuteMembers);
+    case "deafen":
+    case "undeafen":
+      return actor.permissions.has(PermissionFlagsBits.DeafenMembers);
+    case "kick":
+      return actor.permissions.has(PermissionFlagsBits.KickMembers);
+  }
+}
+
 export const modCommand = new SlashCommandBuilder()
   .setName("mod")
-  .setDescription("Admin-only voice & server moderation (admins only)")
+  .setDescription("Voice & server moderation (requires matching Discord permission)")
   .addSubcommand((sub) =>
     sub
       .setName("disconnect")
@@ -325,10 +358,14 @@ export async function tryHandleNaturalModCommand(
 
   if (!action) return null;
 
-  if (!isBotAdmin(actorUserId)) {
+  const actorMember =
+    guild.members.cache.get(actorUserId) ??
+    (await guild.members.fetch(actorUserId).catch(() => null));
+
+  if (!hasDiscordModPermission(actorMember, action)) {
     return tr
-      ? "Üzgünüm, bu işlem için yetkiniz bulunmuyor."
-      : "I am afraid you do not have clearance for moderation commands.";
+      ? "Üzgünüm, bu işlem için sunucuda gerekli Discord yetkiniz bulunmuyor."
+      : "I am afraid you do not have the required Discord permission for that action.";
   }
 
   const target = await findTargetMember(guild, targetQuery);
@@ -431,15 +468,7 @@ export function registerModHandlers(client: Client): void {
     if (!interaction.isChatInputCommand()) return;
     if (interaction.commandName !== "mod") return;
 
-    if (!isBotAdmin(interaction.user.id)) {
-      await interaction.reply({
-        content: "You do not have permission to use `/mod`.",
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    if (!interaction.guild) {
+    if (!interaction.guild || !(interaction.member instanceof GuildMember)) {
       await interaction.reply({
         content: "This command can only be used in a server.",
         flags: MessageFlags.Ephemeral,
@@ -447,7 +476,15 @@ export function registerModHandlers(client: Client): void {
       return;
     }
 
-    const sub = interaction.options.getSubcommand();
+    const sub = interaction.options.getSubcommand() as ModAction;
+    if (!hasDiscordModPermission(interaction.member, sub)) {
+      await interaction.reply({
+        content:
+          "You do not have the required Discord permission for that moderation command.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     const user = interaction.options.getUser("user", true);
     let member: GuildMember;
     try {
