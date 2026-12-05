@@ -104,6 +104,29 @@ const channelPersonas = new Map<string, string>();
 
 let geminiClient: GoogleGenAI | null = null;
 let groqClient: Groq | null = null;
+let geminiCooldownUntil = 0;
+
+const GEMINI_TEXT_TIMEOUT_MS = 3_500;
+const GEMINI_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms}ms`)),
+      ms
+    );
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function getGeminiClient(): GoogleGenAI {
   if (!geminiClient) {
@@ -286,12 +309,20 @@ async function runProvider(
     }
   }
   if (provider === "gemini") {
+    // If Gemini recently failed/stalled, route straight to Groq (~350ms) during cooldown
+    if (process.env.GROQ_API_KEY && Date.now() < geminiCooldownUntil) {
+      return await generateWithGroq(messages, systemInstruction);
+    }
     try {
-      return await generateWithGemini(messages, systemInstruction);
+      const geminiPromise = generateWithGemini(messages, systemInstruction);
+      return process.env.GROQ_API_KEY
+        ? await withTimeout(geminiPromise, GEMINI_TEXT_TIMEOUT_MS, "Gemini text")
+        : await geminiPromise;
     } catch (err) {
       if (process.env.GROQ_API_KEY) {
+        geminiCooldownUntil = Date.now() + GEMINI_COOLDOWN_MS;
         console.warn(
-          "[AI] Gemini LLM failed, falling back to Groq:",
+          "[AI] Gemini LLM failed/stalled — switching text to Groq for 5m:",
           (err as Error).message
         );
         return await generateWithGroq(messages, systemInstruction);
