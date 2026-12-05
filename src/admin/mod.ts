@@ -170,6 +170,94 @@ export async function findTargetMember(
   return null;
 }
 
+async function diagnoseModPermissionFailure(
+  guild: Guild,
+  target: GuildMember,
+  action: ModAction,
+  detail: string,
+  tr: boolean,
+  destChannel?: VoiceBasedChannel | null
+): Promise<string> {
+  const targetName = resolveMemberName(target.id, target.displayName);
+  const me =
+    guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+  const isOwner = target.id === guild.ownerId;
+  const botRole = me?.roles.highest;
+  const targetRole = target.roles.highest;
+  const vc = target.voice.channel;
+  const permsInVc = me && vc ? vc.permissionsFor(me) : me?.permissions;
+  const permsInDest =
+    me && destChannel ? destChannel.permissionsFor(me) : null;
+
+  const hasAdmin =
+    permsInVc?.has(PermissionFlagsBits.Administrator) ?? false;
+  const hasMove = permsInVc?.has(PermissionFlagsBits.MoveMembers) ?? false;
+  const hasMute = permsInVc?.has(PermissionFlagsBits.MuteMembers) ?? false;
+  const hasDeaf = permsInVc?.has(PermissionFlagsBits.DeafenMembers) ?? false;
+  const hasKick =
+    me?.permissions.has(PermissionFlagsBits.KickMembers) ?? false;
+  const hasDestConnect = permsInDest
+    ? permsInDest.has(PermissionFlagsBits.Connect) &&
+      permsInDest.has(PermissionFlagsBits.MoveMembers)
+    : true;
+  const roleTooLow =
+    Boolean(botRole && targetRole) &&
+    botRole!.position <= targetRole!.position;
+
+  console.error(
+    `[Mod] Action=${action} target=${targetName}(${target.id}) failed: ${detail} | ` +
+      `owner=${isOwner} botRole=${botRole?.name ?? "?"}(#${botRole?.position ?? "?"}) ` +
+      `targetRole=${targetRole?.name ?? "?"}(#${targetRole?.position ?? "?"}) ` +
+      `vc=${vc?.name ?? "none"} perms(admin=${hasAdmin},move=${hasMove},mute=${hasMute},deaf=${hasDeaf},kick=${hasKick},destOk=${hasDestConnect})`
+  );
+
+  if ((action === "disconnect" || action === "move") && !hasMove) {
+    return tr
+      ? `J.A.R.V.I.S. rolünün "${vc?.name ?? "bu"}" ses kanalında Üyeleri Taşı (Move Members) yetkisi yok.`
+      : `J.A.R.V.I.S. lacks the Move Members permission in "${vc?.name ?? "this"}" voice channel.`;
+  }
+
+  if (action === "move" && destChannel && !hasDestConnect) {
+    return tr
+      ? `J.A.R.V.I.S. rolünün hedef kanal "${destChannel.name}" için Bağlan (Connect) veya Üyeleri Taşı (Move Members) yetkisi yok.`
+      : `J.A.R.V.I.S. lacks Connect or Move Members permission in destination channel "${destChannel.name}".`;
+  }
+
+  if ((action === "mute" || action === "unmute") && !hasMute) {
+    return tr
+      ? `J.A.R.V.I.S. rolünün "${vc?.name ?? "bu"}" ses kanalında Üyeleri Sustur (Mute Members) yetkisi yok.`
+      : `J.A.R.V.I.S. lacks the Mute Members permission in "${vc?.name ?? "this"}" voice channel.`;
+  }
+
+  if ((action === "deafen" || action === "undeafen") && !hasDeaf) {
+    return tr
+      ? `J.A.R.V.I.S. rolünün "${vc?.name ?? "bu"}" ses kanalında Üyeleri Sağırlaştır (Deafen Members) yetkisi yok.`
+      : `J.A.R.V.I.S. lacks the Deafen Members permission in "${vc?.name ?? "this"}" voice channel.`;
+  }
+
+  if (action === "kick" && !hasKick) {
+    return tr
+      ? "J.A.R.V.I.S. rolünün sunucuda Üyeleri At (Kick Members) yetkisi yok."
+      : "J.A.R.V.I.S. lacks the Kick Members permission in this server.";
+  }
+
+  if (isOwner) {
+    return tr
+      ? `${targetName} sunucu sahibi (Server Owner) olduğu için Discord bu işleme (${action}) izin vermiyor.`
+      : `${targetName} is the server owner, so Discord does not permit bots to ${action} them.`;
+  }
+
+  if (roleTooLow && botRole && targetRole) {
+    return tr
+      ? `J.A.R.V.I.S. rolü ("${botRole.name}") rol sırasında ${targetName} üyesinin "${targetRole.name}" rolünün altında veya aynı sırada. Yönetici yetkisi olsa bile Sunucu Ayarları > Roller bölümünden J.A.R.V.I.S. rolünü "${targetRole.name}" rolünün üstüne sürüklemelisiniz.`
+      : `J.A.R.V.I.S.'s highest role ("${botRole.name}") is at or below ${targetName}'s highest role ("${targetRole.name}"). Even with Administrator, drag J.A.R.V.I.S. above "${targetRole.name}" in Server Settings > Roles.`;
+  }
+
+  return tr
+    ? `İşlem başarısız (${action} → ${targetName}: ${detail}). Bot rolü: "${botRole?.name ?? "?"}" (#${botRole?.position ?? "?"}), hedef rolü: "${targetRole?.name ?? "?"}" (#${targetRole?.position ?? "?"}).`
+    : `Action failed (${action} -> ${targetName}: ${detail}). Bot role: "${botRole?.name ?? "?"}" (#${botRole?.position ?? "?"}), target role: "${targetRole?.name ?? "?"}" (#${targetRole?.position ?? "?"}).`;
+}
+
 export function findVoiceChannelByName(
   guild: Guild,
   query: string
@@ -501,6 +589,8 @@ export async function tryHandleNaturalModCommand(
 
   const targetName = resolveMemberName(target.id, target.displayName);
 
+  let moveDest: VoiceBasedChannel | null = null;
+
   try {
     if (action === "disconnect") {
       if (!target.voice.channel) {
@@ -526,6 +616,7 @@ export async function tryHandleNaturalModCommand(
           ? `"${channelQuery}" isimli bir ses kanalı bulamadım.`
           : `I could not find a voice channel named "${channelQuery}".`;
       }
+      moveDest = dest;
       await target.voice.setChannel(dest, "Moved by J.A.R.V.I.S. admin");
       return tr
         ? `Anlaşıldı. ${targetName}, ${dest.name} kanalına taşındı.`
@@ -572,10 +663,14 @@ export async function tryHandleNaturalModCommand(
     }
   } catch (err) {
     const detail = (err as Error).message || String(err);
-    console.error(`[Mod] Action ${action} failed on ${targetName}:`, detail);
-    return tr
-      ? `İşlem başarısız (${detail}). J.A.R.V.I.S. rolünün bu ses kanalında Move/Mute/Deafen/Kick Members yetkisi olduğundan ve rol sırasının hedeften yukarıda olduğundan emin olun.`
-      : `Action failed (${detail}). Check that J.A.R.V.I.S. has Move/Mute/Deafen/Kick Members in this channel and a higher role than the target.`;
+    return diagnoseModPermissionFailure(
+      guild,
+      target,
+      action,
+      detail,
+      tr,
+      moveDest
+    );
   }
 
   return null;
@@ -691,9 +786,20 @@ export function registerModHandlers(client: Client): void {
       }
     } catch (err) {
       const detail = (err as Error).message || String(err);
-      console.error(`[Mod] /mod ${sub} error:`, detail);
+      const destChan =
+        sub === "move"
+          ? (interaction.options.getChannel("channel") as VoiceBasedChannel | null)
+          : null;
+      const msg = await diagnoseModPermissionFailure(
+        interaction.guild,
+        member,
+        sub,
+        detail,
+        false,
+        destChan
+      );
       await interaction.reply({
-        content: `Failed (${detail}) — make sure J.A.R.V.I.S. has Move/Mute/Deafen/Kick Members in this channel and a higher role than the target.`,
+        content: msg,
         flags: MessageFlags.Ephemeral,
       });
     }
