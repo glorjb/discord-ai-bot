@@ -165,6 +165,24 @@ async function getOrCreateLiveSession(
   return wrapper;
 }
 
+export async function warmLiveSession(guildId: string): Promise<void> {
+  if (
+    !process.env.GEMINI_API_KEY ||
+    (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() === "off"
+  ) {
+    return;
+  }
+  try {
+    await getOrCreateLiveSession(guildId);
+    console.log(`[AI] Pre-warmed Gemini Live session for guild ${guildId}`);
+  } catch (err) {
+    console.warn(
+      "[AI] Gemini Live pre-warm skipped:",
+      (err as Error).message
+    );
+  }
+}
+
 export function closeLiveSession(guildId: string): void {
   const existing = liveSessions.get(guildId);
   if (!existing) return;

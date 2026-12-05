@@ -20,8 +20,9 @@ import {
   type Client,
   type VoiceBasedChannel,
 } from "discord.js";
+import { OpusEncoder } from "@discordjs/opus";
 import ffmpegStatic from "ffmpeg-static";
-import prism from "prism-media";
+import { warmLiveSession } from "../ai/live";
 import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
 import {
@@ -36,9 +37,10 @@ const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
 const BYTES_PER_SAMPLE = 2;
 const BYTES_PER_MS = (SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE) / 1000;
-const MIN_UTTERANCE_MS = 450;
-const SILENCE_DURATION_MS = 650;
-const MIN_SPEECH_RMS = 320;
+const MIN_UTTERANCE_MS = 300;
+const SILENCE_DURATION_MS = 500;
+const MAX_CAPTURE_MS = 12_000;
+const MIN_SPEECH_RMS = 220;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -269,10 +271,15 @@ export function startLiveVoiceStream(guildId: string): {
   stopVoicePlayback(guildId);
   const token = ++session.voiceToken;
   session.isVoiceSpeaking = true;
+  let speakingSignalled = false;
 
   return {
     pushPcm: (pcm48kStereo: Buffer) => {
       if (session.voiceToken !== token) return;
+      if (!speakingSignalled) {
+        speakingSignalled = true;
+        session.connection.setSpeaking(true);
+      }
       session.mixer.pushVoicePcm(pcm48kStereo);
     },
     finish: () =>
@@ -281,12 +288,28 @@ export function startLiveVoiceStream(guildId: string): {
           resolve();
           return;
         }
-        session.mixer.setOnVoiceDrained(() => {
+        let done = false;
+        const complete = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(safetyTimer);
           if (session.voiceToken === token) {
             session.isVoiceSpeaking = false;
           }
           resolve();
-        });
+        };
+        // Safety watchdog so isVoiceSpeaking can NEVER deadlock forever
+        const safetyTimer = setTimeout(() => {
+          if (!done) {
+            console.warn(
+              `[Voice] Live voice drain watchdog triggered in guild ${guildId}`
+            );
+            session.mixer.clearVoice();
+            complete();
+          }
+        }, 15_000);
+
+        session.mixer.setOnVoiceDrained(complete);
       }),
   };
 }
@@ -361,11 +384,19 @@ export async function playAudioBuffer(
         finish();
         return;
       }
-      // Push full decoded TTS PCM at once so speech never stutters mid-sentence
+      // Signal Discord SSRC speaking & push full decoded TTS PCM at once
       if (decodedVoiceChunks.length > 0) {
+        session.connection.setSpeaking(true);
         session.mixer.pushVoicePcm(Buffer.concat(decodedVoiceChunks));
       }
-      session.mixer.setOnVoiceDrained(() => finish());
+      const safetyTimer = setTimeout(() => {
+        session.mixer.clearVoice();
+        finish();
+      }, 15_000);
+      session.mixer.setOnVoiceDrained(() => {
+        clearTimeout(safetyTimer);
+        finish();
+      });
     });
 
     ffmpeg.on("error", (err) => {
@@ -710,39 +741,21 @@ function attachReceiver(
       },
     });
 
-    const decoder = new prism.opus.Decoder({
-      rate: SAMPLE_RATE,
-      channels: CHANNELS,
-      frameSize: 960,
-    });
-
+    // Decode each Opus packet individually so 1 corrupted DAVE packet NEVER destroys the whole utterance
+    const opusDecoder = new OpusEncoder(SAMPLE_RATE, CHANNELS);
     const pcmChunks: Buffer[] = [];
-    opusStream.pipe(decoder);
+    let captureFinished = false;
 
-    decoder.on("data", (chunk: Buffer) => {
-      pcmChunks.push(chunk);
-    });
-
-    const cleanupCapture = () => {
+    const finishCapture = async () => {
+      if (captureFinished) return;
+      captureFinished = true;
+      clearTimeout(maxCaptureTimer);
       activeCaptures.delete(userId);
-    };
-
-    opusStream.on("error", (err) => {
-      console.error(`[Voice] Opus receive error for user ${userId}:`, err);
-      cleanupCapture();
-    });
-
-    decoder.on("error", (err) => {
-      if (err.message?.includes("corrupted")) {
-        console.warn(`[Voice] Dropped corrupted Opus packet for user ${userId}`);
-      } else {
-        console.error(`[Voice] Opus decode error for user ${userId}:`, err);
+      try {
+        opusStream.destroy();
+      } catch {
+        // ignore
       }
-      cleanupCapture();
-    });
-
-    decoder.on("end", async () => {
-      cleanupCapture();
 
       if (isBotSpeaking(guildId)) return;
 
@@ -789,6 +802,35 @@ function attachReceiver(
           err
         );
       }
+    };
+
+    const maxCaptureTimer = setTimeout(() => {
+      void finishCapture();
+    }, MAX_CAPTURE_MS);
+
+    opusStream.on("data", (packet: Buffer) => {
+      if (captureFinished) return;
+      try {
+        const pcm = opusDecoder.decode(packet);
+        if (pcm && pcm.length > 0) {
+          pcmChunks.push(pcm);
+        }
+      } catch {
+        // Silently skip single corrupted DAVE/Opus packet and keep capturing the rest of the sentence
+      }
+    });
+
+    opusStream.on("error", (err) => {
+      console.error(`[Voice] Opus receive error for user ${userId}:`, err);
+      void finishCapture();
+    });
+
+    opusStream.on("end", () => {
+      void finishCapture();
+    });
+
+    opusStream.on("close", () => {
+      void finishCapture();
     });
   });
 }
@@ -867,6 +909,8 @@ export async function ensureVoiceConnection(
     if (registeredSpeechHandler) {
       attachReceiver(client, session, registeredSpeechHandler);
     }
+    // Pre-warm Gemini Live WebSocket in the background so the very first voice reply is fast
+    void warmLiveSession(guildId);
   } catch (err) {
     cleanupSession(guildId);
     throw err;

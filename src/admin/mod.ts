@@ -406,10 +406,11 @@ export async function tryHandleNaturalModCommand(
         : `Understood. ${targetName} has been kicked from the server.`;
     }
   } catch (err) {
-    console.error(`[Mod] Action ${action} failed on ${targetName}:`, err);
+    const detail = (err as Error).message || String(err);
+    console.error(`[Mod] Action ${action} failed on ${targetName}:`, detail);
     return tr
-      ? `Bu işlemi gerçekleştirmek için Discord rol yetkim yetersiz (Move/Mute/Deafen/Kick Members yetkilerini kontrol edin).`
-      : `I lack the Discord role permissions to complete that action (check Move/Mute/Deafen/Kick Members permissions and role hierarchy).`;
+      ? `İşlem başarısız (${detail}). J.A.R.V.I.S. rolünün bu ses kanalında Move/Mute/Deafen/Kick Members yetkisi olduğundan ve rol sırasının hedeften yukarıda olduğundan emin olun.`
+      : `Action failed (${detail}). Check that J.A.R.V.I.S. has Move/Mute/Deafen/Kick Members in this channel and a higher role than the target.`;
   }
 
   return null;
@@ -524,10 +525,10 @@ export function registerModHandlers(client: Client): void {
         );
       }
     } catch (err) {
-      console.error(`[Mod] /mod ${sub} error:`, err);
+      const detail = (err as Error).message || String(err);
+      console.error(`[Mod] /mod ${sub} error:`, detail);
       await interaction.reply({
-        content:
-          "Failed — make sure J.A.R.V.I.S.'s role is above the target and has Move/Mute/Deafen/Kick Members permissions.",
+        content: `Failed (${detail}) — make sure J.A.R.V.I.S. has Move/Mute/Deafen/Kick Members in this channel and a higher role than the target.`,
         flags: MessageFlags.Ephemeral,
       });
     }

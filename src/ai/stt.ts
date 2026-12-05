@@ -136,7 +136,7 @@ export async function transcribeAudio(
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
   const language = getGuildSttLanguage(guildId) || undefined;
-  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
+  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
   const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
 
   const response = (await groq.audio.transcriptions.create({
