@@ -116,6 +116,8 @@ function cleanTranscript(raw: string): string {
 
 interface VerboseSegment {
   no_speech_prob?: number;
+  avg_logprob?: number;
+  compression_ratio?: number;
 }
 
 interface VerboseTranscription {
@@ -137,15 +139,16 @@ export async function transcribeAudio(
 
   const language = getGuildSttLanguage(guildId) || undefined;
   const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
-  const wakeHint = process.env.WAKE_WORD?.trim() || "OK JARVIS";
 
+  // IMPORTANT: Do NOT pass the wake word ("OK JARVIS") as Whisper `prompt` —
+  // on open-mic static/breathing/keyboard noise Whisper echoes its prompt verbatim,
+  // causing phantom "Yes, <user>?" replies when nobody spoke.
   const response = (await groq.audio.transcriptions.create({
     file,
     model: sttModel,
     response_format: "verbose_json",
     temperature: 0,
     ...(language ? { language } : {}),
-    prompt: wakeHint,
   })) as unknown as VerboseTranscription;
 
   // Drop languages outside English, Turkish, Spanish, and Italian
@@ -156,14 +159,24 @@ export async function transcribeAudio(
     }
   }
 
-  // Drop segments where Whisper itself says it's almost certainly silence/noise
+  // Drop segments where Whisper itself indicates silence, noise, or hallucination
   if (response.segments && response.segments.length > 0) {
+    const segCount = response.segments.length;
     const avgNoSpeech =
       response.segments.reduce(
         (sum, seg) => sum + (seg.no_speech_prob ?? 0),
         0
-      ) / response.segments.length;
-    if (avgNoSpeech > 0.88) {
+      ) / segCount;
+    const avgLogprob =
+      response.segments.reduce(
+        (sum, seg) => sum + (seg.avg_logprob ?? 0),
+        0
+      ) / segCount;
+    const maxCompression = Math.max(
+      ...response.segments.map((seg) => seg.compression_ratio ?? 0)
+    );
+
+    if (avgNoSpeech > 0.6 || avgLogprob < -1.0 || maxCompression > 2.4) {
       return "";
     }
   }

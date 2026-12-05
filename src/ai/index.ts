@@ -178,7 +178,11 @@ function buildWakeWordPattern(wakeWord: string): string {
         lower === "hey" ||
         lower === "tamam"
       ) {
-        return "(?:o\\.?k\\.?|okay|okey|oké|hey|ey|tamam)";
+        return "(?:o\\.?k\\.?|okay|okey|oké|oki|hey|ey|he|tamam)";
+      }
+      if (lower === "jarvis") {
+        // Match common Whisper English/Turkish phonetic spellings of "Jarvis"
+        return "(?:j[ae]rv[iıİ]s[h]?|jarv[iıİ]z|carv[iıİ]s|çarv[iıİ]s)";
       }
       return escapeRegExp(token);
     })
@@ -190,13 +194,16 @@ function matchWakeWord(
   wakeWord: string
 ): { matched: true; remainder: string } | null {
   const core = buildWakeWordPattern(wakeWord);
-  const pattern = new RegExp(`\\b${core}\\b`, "i");
+  const pattern = new RegExp(
+    `(?:^|[\\s,.:;!?'"()-])${core}(?=$|[\\s,.:;!?'"()-])`,
+    "i"
+  );
   if (!pattern.test(transcript)) {
     return null;
   }
 
   const leadingPattern = new RegExp(
-    `^(?:hey[\\s,]+)?${core}[,:!?.\\s]*`,
+    `^(?:(?:ya|şey|sey|uh+|um+|ee+|well|hey)[\\s,]+)?${core}[,:!?.\\s]*`,
     "i"
   );
   const stripped = transcript.replace(leadingPattern, "").trim();
@@ -466,7 +473,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
 
         // If the speaker starts talking to a friend in VC (without saying Jarvis), close window silently
         const looksLikeMod =
-          /(?:sesten\s+at|voice\s*chat.*at|sunucudan\s+at|sustur|sağırlaştır|taşı|disconnect|kick|move|mute|deafen)/i.test(
+          /(?:sesten\s+at|voice\s*chat.*at|sunucudan\s+at|sustur|sağırlaştır|sagirlastir|taşı|tasi|çıkar|cikar|\bat(?:ar|sana)?\b|disconnect|kick|move|mute|deafen)/i.test(
             transcript
           );
         if (
@@ -515,8 +522,9 @@ export const handleVoiceUtterance: SpeechHandler = async (
       reply = musicReply;
     } else if (useLive) {
       // Use Gemini Live (same Charon voice!) for BOTH wake-word ack AND conversation replies
+      const shortSpeaker = utterance.username.split(" (")[0].trim();
       const livePrompt = wakeWordOnly
-        ? `The user just called your name ("${transcript}"). Reply with a very brief 2-4 word acknowledgment like "Yes, ${utterance.username.split(" (")[0].trim()}?"`
+        ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with a crisp 2-3 word acknowledgment addressing ${shortSpeaker} specifically — e.g. "Yes, ${shortSpeaker}?" (or "Efendim, ${shortSpeaker}?" if they spoke Turkish).`
         : prompt;
       const liveStream = startLiveVoiceStream(utterance.guildId);
       if (liveStream) {

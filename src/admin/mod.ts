@@ -510,7 +510,9 @@ export async function tryHandleNaturalModCommand(
       targetQuery = dcTrBare[1];
     }
   } else if (kickEnBare) {
-    action = "kick";
+    // Bare "kick <user>" / "kick me" disconnects from voice chat.
+    // Server kick requires explicitly saying "from server" / "sunucudan" or /mod kick.
+    action = "disconnect";
     targetQuery = kickEnBare[1];
   } else if (unmuteTr) {
     action = "unmute";
@@ -535,7 +537,14 @@ export async function tryHandleNaturalModCommand(
     guild.members.cache.get(actorUserId) ??
     (await guild.members.fetch(actorUserId).catch(() => null));
 
-  if (!hasDiscordModPermission(actorMember, action)) {
+  const normTarget = normalizeName(targetQuery);
+  const targetsActor = ["me", "myself", "beni", "kendimi", "kendime"].includes(
+    normTarget
+  );
+
+  // Anyone may ask J.A.R.V.I.S. to disconnect themselves from VC ("kick me" / "beni çıkar")
+  const allowedSelfDisconnect = targetsActor && action === "disconnect";
+  if (!allowedSelfDisconnect && !hasDiscordModPermission(actorMember, action)) {
     return tr
       ? "Üzgünüm, bu işlem için sunucuda gerekli Discord yetkiniz bulunmuyor."
       : "I am afraid you do not have the required Discord permission for that action.";
@@ -543,7 +552,6 @@ export async function tryHandleNaturalModCommand(
 
   // If the target is J.A.R.V.I.S. himself ("jarvis", "yourself", "kendini"):
   // cleanly leave VC on disconnect instead of kicking himself; refuse kick/mute/deafen.
-  const normTarget = normalizeName(targetQuery);
   const targetsSelf =
     ["jarvis", "yourself", "self", "kendini", "kendin"].includes(normTarget) ||
     targetQuery.replace(/[<@!>]/g, "") === guild.client.user?.id;
@@ -564,7 +572,9 @@ export async function tryHandleNaturalModCommand(
       : "I would rather not perform that action on myself.";
   }
 
-  const target = await findTargetMember(guild, targetQuery);
+  const target = targetsActor
+    ? actorMember
+    : await findTargetMember(guild, targetQuery);
   if (!target) {
     return tr
       ? `"${targetQuery}" isimli üyeyi bulamadım.`
