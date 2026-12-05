@@ -10,6 +10,7 @@ import {
   type VoiceBasedChannel,
 } from "discord.js";
 import { KNOWN_MEMBERS, isBotAdmin, resolveMemberName } from "../config";
+import { leaveVoiceChannel } from "../voice";
 
 function normalizeName(input: string): string {
   return input
@@ -113,13 +114,60 @@ export async function findTargetMember(
     }
   }
 
-  // 3. Fallback: search guild cache by displayName / username
+  // 3. Search members currently in any VC via guild.voiceStates.cache (works without GuildMembers intent)
+  for (const vs of guild.voiceStates.cache.values()) {
+    if (!vs.channelId) continue;
+    const m =
+      vs.member ?? (await guild.members.fetch(vs.id).catch(() => null));
+    if (!m) continue;
+    const candidates = [
+      normalizeName(resolveMemberName(m.id, m.displayName)),
+      normalizeName(m.displayName),
+      normalizeName(m.user.username),
+      normalizeName(m.user.globalName ?? ""),
+    ].filter(Boolean);
+
+    for (const cand of candidates) {
+      if (
+        cand === normQuery ||
+        cand === stemQuery ||
+        cand.includes(stemQuery) ||
+        (stemQuery.length >= 3 && cand.startsWith(stemQuery)) ||
+        (cand.length >= 4 && levenshtein(stemQuery, cand) <= 1)
+      ) {
+        return m;
+      }
+    }
+  }
+
+  // 4. Fallback: search guild cache by displayName / username
   const cached = guild.members.cache.find((m) => {
     const d = normalizeName(m.displayName);
     const u = normalizeName(m.user.username);
-    return d === normQuery || u === normQuery || d.includes(normQuery);
+    return (
+      d === normQuery ||
+      u === normQuery ||
+      d === stemQuery ||
+      u === stemQuery ||
+      d.includes(stemQuery)
+    );
   });
-  return cached ?? null;
+  if (cached) return cached;
+
+  // 5. Final fallback: Discord REST member search (works even without GuildMembers intent)
+  try {
+    const found = await guild.members.search({
+      query: stemQuery || normQuery,
+      limit: 5,
+    });
+    if (found.size > 0) {
+      return found.first() ?? null;
+    }
+  } catch {
+    // ignore search errors
+  }
+
+  return null;
 }
 
 export function findVoiceChannelByName(
@@ -372,6 +420,29 @@ export async function tryHandleNaturalModCommand(
       : "I am afraid you do not have the required Discord permission for that action.";
   }
 
+  // If the target is J.A.R.V.I.S. himself ("jarvis", "yourself", "kendini"):
+  // cleanly leave VC on disconnect instead of kicking himself; refuse kick/mute/deafen.
+  const normTarget = normalizeName(targetQuery);
+  const targetsSelf =
+    ["jarvis", "yourself", "self", "kendini", "kendin"].includes(normTarget) ||
+    targetQuery.replace(/[<@!>]/g, "") === guild.client.user?.id;
+
+  if (targetsSelf) {
+    if (action === "disconnect") {
+      const left = leaveVoiceChannel(guild.id);
+      return left
+        ? tr
+          ? "Elbette, ses kanalından ayrıldım."
+          : "Very well. I have left the voice channel."
+        : tr
+          ? "Zaten bir ses kanalında değilim."
+          : "I am not currently in a voice channel.";
+    }
+    return tr
+      ? "Kendime bu işlemi uygulayamam."
+      : "I would rather not perform that action on myself.";
+  }
+
   const target = await findTargetMember(guild, targetQuery);
   if (!target) {
     return tr
@@ -380,6 +451,16 @@ export async function tryHandleNaturalModCommand(
   }
 
   if (target.id === guild.client.user?.id) {
+    if (action === "disconnect") {
+      const left = leaveVoiceChannel(guild.id);
+      return left
+        ? tr
+          ? "Elbette, ses kanalından ayrıldım."
+          : "Very well. I have left the voice channel."
+        : tr
+          ? "Zaten bir ses kanalında değilim."
+          : "I am not currently in a voice channel.";
+    }
     return tr
       ? "Kendime bu işlemi uygulayamam."
       : "I would rather not perform that action on myself.";
