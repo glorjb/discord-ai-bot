@@ -178,11 +178,11 @@ function buildWakeWordPattern(wakeWord: string): string {
         lower === "hey" ||
         lower === "tamam"
       ) {
-        return "(?:o\\.?k\\.?|okay|okey|oké|oki|hey|ey|he|tamam)";
+        return "(?:o\\.?k\\.?|o\\s+key|okay|okey|oké|oki|hey|ey|he|tamam)";
       }
       if (lower === "jarvis") {
         // Match common Whisper English/Turkish phonetic spellings of "Jarvis"
-        return "(?:j[ae]rv[iıİ]s[h]?|jarv[iıİ]z|carv[iıİ]s|çarv[iıİ]s)";
+        return "(?:j[ae]rv[iıİe]s[h]?|jarv[iıİ]z|carv[iıİ]s|çarv[iıİ]s|cerv[iıİ]s)";
       }
       return escapeRegExp(token);
     })

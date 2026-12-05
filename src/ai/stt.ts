@@ -98,6 +98,11 @@ const HALLUCINATION_PHRASES = new Set([
   "izlediginiz icin tesekkurler",
 ]);
 
+// Vocabulary-only prompt: improves Turkish/English code-switching & friend name accuracy
+// WITHOUT containing any wake word ("OK Jarvis") or action verb that could trigger phantom commands.
+const STT_VOCAB_PROMPT =
+  "Discord, voice chat, Yiğit, Umut, Arda, Berke, Deniz, Alp, Uras, Ege, Utku, Kubi, Hakan, Kaan, Rüzgar, Doğu, Oğulcan, Ulaş, Batu, Öykü.";
+
 function cleanTranscript(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -107,6 +112,13 @@ function cleanTranscript(raw: string): string {
 
   const normalized = trimmed.toLowerCase().replace(/\s+/g, " ");
   if (HALLUCINATION_PHRASES.has(normalized)) return "";
+  // Drop any echo of our vocabulary-only Whisper prompt on silence/noise
+  if (
+    normalized.includes("discord, voice chat") ||
+    normalized.includes("yiğit, umut, arda")
+  ) {
+    return "";
+  }
 
   const alnumCount = (trimmed.match(/[\p{L}\p{N}]/gu) ?? []).length;
   if (alnumCount < 2) return "";
@@ -138,17 +150,17 @@ export async function transcribeAudio(
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
   const language = getGuildSttLanguage(guildId) || undefined;
-  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
+  // Default to full whisper-large-v3 (32 decoder layers vs 4 in turbo) for much better
+  // Turkish + English code-switching ("OK Jarvis", "Yiğit'i voice chatten atar mısın").
+  const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3";
 
-  // IMPORTANT: Do NOT pass the wake word ("OK JARVIS") as Whisper `prompt` —
-  // on open-mic static/breathing/keyboard noise Whisper echoes its prompt verbatim,
-  // causing phantom "Yes, <user>?" replies when nobody spoke.
   const response = (await groq.audio.transcriptions.create({
     file,
     model: sttModel,
     response_format: "verbose_json",
     temperature: 0,
     ...(language ? { language } : {}),
+    prompt: STT_VOCAB_PROMPT,
   })) as unknown as VerboseTranscription;
 
   // Drop languages outside English, Turkish, Spanish, and Italian
@@ -159,7 +171,8 @@ export async function transcribeAudio(
     }
   }
 
-  // Drop segments where Whisper itself indicates silence, noise, or hallucination
+  // Drop segments where Whisper itself indicates silence, noise, or hallucination,
+  // while keeping short 2-word wake calls ("OK Jarvis") that naturally have slightly lower logprob.
   if (response.segments && response.segments.length > 0) {
     const segCount = response.segments.length;
     const avgNoSpeech =
@@ -176,7 +189,12 @@ export async function transcribeAudio(
       ...response.segments.map((seg) => seg.compression_ratio ?? 0)
     );
 
-    if (avgNoSpeech > 0.6 || avgLogprob < -1.0 || maxCompression > 2.4) {
+    if (
+      avgNoSpeech > 0.78 ||
+      (avgNoSpeech > 0.45 && avgLogprob < -1.2) ||
+      avgLogprob < -1.6 ||
+      maxCompression > 2.4
+    ) {
       return "";
     }
   }
