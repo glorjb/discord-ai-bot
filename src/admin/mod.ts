@@ -241,38 +241,46 @@ export async function tryHandleNaturalModCommand(
   let targetQuery = "";
   let channelQuery = "";
 
+  // Strip optional polite English/Turkish prefixes ("can you", "please", "jarvis")
+  const coreText = cleaned
+    .replace(
+      /^(?:(?:hey\s+|ok\s+|okay\s+)?jarvis[,\s]+|(?:please|pls|can\s+you|could\s+you|lütfen|lutfen)[,\s]+)+/i,
+      ""
+    )
+    .trim();
+
   // MOVE: "move X to Y" or "X'i Y'ye taşı"
-  const moveEn = cleaned.match(/^move\s+(.+?)\s+to\s+(.+?)[.!?\s]*$/i);
-  const moveTr = cleaned.match(
+  const moveEn = coreText.match(/^move\s+(.+?)\s+to\s+(.+?)[.!?\s]*$/i);
+  const moveTr = coreText.match(
     /^(.+?)\s+(.+?)\s+(?:kanalına|kanalina|odasına|odasina)?\s*(?:taşı|tasi|at)[.!?\s]*$/i
   );
 
-  // DISCONNECT: "disconnect X" / "dc X" / "kick X from vc" / "X'i sesten / voice chatten at(ar mısın)"
-  const dcEn = cleaned.match(
-    /^(?:disconnect|dc|kick)\s+(.+?)(?:\s+from\s+(?:vc|voice|voice chat|call))?[.!?\s]*$/i
+  // DISCONNECT: "disconnect X" / "dc X" / "kick X from (the) vc/voice chat/voice channel" / "X'i sesten at"
+  const dcEn = coreText.match(
+    /^(?:disconnect|dc|kick)\s+(.+?)(?:\s+from\s+(?:the\s+)?(?:vc|voice\s*channel|voice\s*chat|voice|call))?[.!?\s]*$/i
   );
-  const dcTr = cleaned.match(
+  const dcTr = coreText.match(
     /^(.+?)\s+(?:sesten|vc(?:'?den|den)?|sesliden|odadan|voice\s*chat(?:'?ten|ten)?)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|çıkar(?:ır\s*mısın|ir\s*misin|sana)?|cikar(?:ir\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
   );
 
   // KICK FROM SERVER: "kick X from server" / "sunucudan at X" / "X'i sunucudan at(ar mısın)"
-  const kickServerEn = cleaned.match(
+  const kickServerEn = coreText.match(
     /^kick\s+(.+?)\s+from\s+(?:the\s+)?server[.!?\s]*$/i
   );
-  const kickServerTr = cleaned.match(
+  const kickServerTr = coreText.match(
     /^(.+?)\s+(?:sunucudan|serverdan)\s+(?:at(?:ar\s*mısın|ar\s*misin|sana)?|kov(?:ar\s*mısın)?)[.!?\s]*$/i
   );
 
   // MUTE / UNMUTE
-  const muteEn = cleaned.match(/^(unmute|mute)\s+(.+?)[.!?\s]*$/i);
-  const muteTr = cleaned.match(/^(.+?)\s+(?:sustur|mutele)[.!?\s]*$/i);
-  const unmuteTr = cleaned.match(
+  const muteEn = coreText.match(/^(unmute|mute)\s+(.+?)[.!?\s]*$/i);
+  const muteTr = coreText.match(/^(.+?)\s+(?:sustur|mutele)[.!?\s]*$/i);
+  const unmuteTr = coreText.match(
     /^(.+?)\s+(?:susturmayı kaldır|susturmayi kaldir|mutesini aç|mutesini ac|sesini aç|sesini ac)[.!?\s]*$/i
   );
 
   // DEAFEN / UNDEAFEN
-  const deafEn = cleaned.match(/^(undeafen|deafen)\s+(.+?)[.!?\s]*$/i);
-  const deafTr = cleaned.match(/^(.+?)\s+(?:sağırlaştır|sagirlastir)[.!?\s]*$/i);
+  const deafEn = coreText.match(/^(undeafen|deafen)\s+(.+?)[.!?\s]*$/i);
+  const deafTr = coreText.match(/^(.+?)\s+(?:sağırlaştır|sagirlastir)[.!?\s]*$/i);
 
   if (kickServerEn) {
     action = "kick";
@@ -292,9 +300,11 @@ export async function tryHandleNaturalModCommand(
     targetQuery = moveTr[1];
     channelQuery = moveTr[2];
   } else if (dcEn) {
-    action = cleaned.toLowerCase().startsWith("kick") && !/from\s+(?:vc|voice)/i.test(cleaned)
-      ? "kick"
-      : "disconnect";
+    const mentionsVoice = /from\s+(?:the\s+)?(?:vc|voice|call)/i.test(coreText);
+    action =
+      coreText.toLowerCase().startsWith("kick") && !mentionsVoice
+        ? "kick"
+        : "disconnect";
     targetQuery = dcEn[1];
   } else if (unmuteTr) {
     action = "unmute";
