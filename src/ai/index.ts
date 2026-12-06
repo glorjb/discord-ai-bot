@@ -28,9 +28,11 @@ import {
   setOnVoiceReady,
   startLiveVoiceStream,
   stopMusicPlayback,
+  stopVoicePlayback,
 } from "../voice";
 import {
   closeLiveSession,
+  interruptLiveTurn,
   streamLiveAudioReply,
   streamLiveReply,
   warmLiveSession,
@@ -210,6 +212,14 @@ const SILENCE_COMMAND_PATTERN =
 // Short backchannel sounds inside an open window should not trigger a reply
 const BACKCHANNEL_PATTERN =
   /^(?:mm-?hmm?|h+m+|uh+|oh+|ah+|eh+|ha+|hı+|evet|tamam|ok|okay|okey|yeah|yep|nope|ya)[.!?\s]*$/i;
+
+// Laughter / chuckles / exclamations should NEVER cut J.A.R.V.I.S. off while he is speaking
+const LAUGHTER_PATTERN =
+  /^(?:(?:[ahoeıiuü]*h+[ahoeıiuü]+)+|ha+h+a*|he+h+e*|hi+h+i*|ho+h+o*|pu+ha+h*a*|mu+ha+|a+ha+|o+ha+|wo+w+|lo+l+|ay+|of+|uf+|lan|bro|kanka|aynen|harbi)[.!?\s,]*$/i;
+
+// Explicit single-word interruption commands allowed to cut J.A.R.V.I.S. off
+const INTERRUPT_WORD_PATTERN =
+  /\b(?:dur|durdur|sus|kes|yeter|bekle|pardon|stop|wait|hold|shut|quiet|pause|skip|jarvis|hey|ok|okay|okey)\b/i;
 
 function getConversationKey(guildId: string, userId: string): string {
   return `${guildId}:${userId}`;
@@ -773,11 +783,12 @@ export const handleVoiceUtterance: SpeechHandler = async (
 
     // FAST PATH: When Deepgram Nova-3 is NOT configured, send raw 16kHz PCM directly to
     // Gemini 3.8 Live inside the active window (bypassing Whisper).
-    // When Deepgram Nova-3 IS configured, Deepgram (~250ms) + Gemini 3.8 Live text->Charon (~480ms)
-    // is BOTH faster (~750ms vs ~1500ms) AND far more accurate for Turkish+English code-switching!
+    // Never bypass STT when utterance happened duringBotSpeech — we must verify via transcript
+    // that it is real speech and NOT laughter before cutting J.A.R.V.I.S. off!
     if (
       useLive &&
       !useDeepgramStt &&
+      !utterance.duringBotSpeech &&
       inActiveWindow &&
       utterance.durationMs >= 550 &&
       utterance.pcm16kMono.length > 0
@@ -867,6 +878,34 @@ export const handleVoiceUtterance: SpeechHandler = async (
     console.log(
       `[AI] STT (${sttMs}ms) ${utterance.username}: "${transcript}"`
     );
+
+    // Semantic (laugh-proof) barge-in check: if the user made noise while J.A.R.V.I.S. was
+    // speaking, ignore laughter / backchannels / random single words so laughing NEVER cuts him off.
+    if (utterance.duringBotSpeech) {
+      const words = transcript
+        .trim()
+        .split(/\s+/)
+        .filter((w) => /[\p{L}\p{N}]/u.test(w))
+        .filter((w) => !LAUGHTER_PATTERN.test(w));
+      const isLaughOrFiller =
+        LAUGHTER_PATTERN.test(transcript) ||
+        BACKCHANNEL_PATTERN.test(transcript) ||
+        (words.length < 2 && !INTERRUPT_WORD_PATTERN.test(transcript));
+
+      if (isLaughOrFiller) {
+        console.log(
+          `[AI] Ignored laughter/filler during speech from ${utterance.username}: "${transcript}"`
+        );
+        return null;
+      }
+
+      // Verified real interruption — NOW stop J.A.R.V.I.S. cleanly and handle the user's request!
+      stopVoicePlayback(utterance.guildId);
+      interruptLiveTurn(utterance.guildId);
+      console.log(
+        `[AI] Verified barge-in by ${utterance.username}: "${transcript}" — interrupted J.A.R.V.I.S.`
+      );
+    }
 
     let prompt = transcript;
     let wakeWordOnly = false;

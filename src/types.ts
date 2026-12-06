@@ -6,6 +6,7 @@ export interface VoiceUtterance {
   pcm16kMono: Buffer;
   wavBuffer: Buffer;
   durationMs: number;
+  duringBotSpeech?: boolean;
 }
 
 export type SpeechHandler = (utterance: VoiceUtterance) => Promise<Buffer | null>;

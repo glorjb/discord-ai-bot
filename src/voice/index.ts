@@ -22,7 +22,7 @@ import {
 } from "discord.js";
 import { OpusEncoder } from "@discordjs/opus";
 import ffmpegStatic from "ffmpeg-static";
-import { interruptLiveTurn, warmLiveSession } from "../ai/live";
+import { warmLiveSession } from "../ai/live";
 import { synthesizeSpeech } from "../ai/tts";
 import { resolveMemberName } from "../config";
 import {
@@ -41,8 +41,8 @@ const MIN_UTTERANCE_MS = 320;
 const SILENCE_DURATION_MS = 420;
 const MAX_CAPTURE_MS = 12_000;
 const MIN_SPEECH_RMS = 280;
-const BARGE_IN_ACTIVE_MS = 650;
-const BARGE_IN_ACTIVE_RMS = 650;
+const BARGE_IN_MIN_MS = 450;
+const BARGE_IN_MIN_RMS = 520;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -770,8 +770,7 @@ function attachReceiver(
     const opusDecoder = new OpusEncoder(SAMPLE_RATE, CHANNELS);
     const pcmChunks: Buffer[] = [];
     let captureFinished = false;
-    let totalCapturedBytes = 0;
-    let didBargeIn = false;
+    let spokeWhileBotAudible = session.mixer.isVoiceActive();
 
     const finishCapture = async () => {
       if (captureFinished) return;
@@ -784,9 +783,11 @@ function attachReceiver(
         // ignore
       }
 
-      // If J.A.R.V.I.S. is STILL speaking (meaning audio wasn't strong enough to barge in,
-      // e.g. quiet headset echo), ignore it so he doesn't answer his own echo.
-      if (isBotSpeaking(guildId) && !didBargeIn) return;
+      const botCurrentlyAudible = session.mixer.isVoiceActive();
+      const duringBotSpeech = spokeWhileBotAudible || botCurrentlyAudible;
+
+      // J.A.R.V.I.S. is still thinking (no audio yet) — drop to avoid overlapping Live turns
+      if (!duringBotSpeech && isBotSpeaking(guildId)) return;
 
       const pcmBuffer = Buffer.concat(pcmChunks);
       const durationMs = Math.round(pcmBuffer.length / BYTES_PER_MS);
@@ -797,6 +798,19 @@ function attachReceiver(
       const rms = computePcmRms(pcmBuffer);
       if (rms < MIN_SPEECH_RMS) {
         return;
+      }
+
+      // If J.A.R.V.I.S. is actively speaking, only forward loud sustained speech from the
+      // active conversation speaker for semantic (laugh-proof) barge-in verification in AI.
+      if (duringBotSpeech) {
+        const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? false;
+        if (
+          !isActiveSpeaker ||
+          durationMs < BARGE_IN_MIN_MS ||
+          rms < BARGE_IN_MIN_RMS
+        ) {
+          return;
+        }
       }
 
       let displayName = cachedMember?.displayName ?? userId;
@@ -820,6 +834,7 @@ function attachReceiver(
         pcm16kMono,
         wavBuffer: pcmToWav(pcm16kMono, 16000, 1, 16),
         durationMs,
+        duringBotSpeech,
       };
 
       try {
@@ -845,27 +860,8 @@ function attachReceiver(
         const pcm = opusDecoder.decode(packet);
         if (pcm && pcm.length > 0) {
           pcmChunks.push(pcm);
-          totalCapturedBytes += pcm.length;
-
-          // Barge-in: ONLY the active conversation speaker can cut J.A.R.V.I.S. off mid-sentence
-          // (and only while he is actually playing audible voice in the mixer). Other people
-          // speaking in VC will NOT silence or interrupt him.
-          if (!didBargeIn && session.mixer.isVoiceActive()) {
-            const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? false;
-            if (isActiveSpeaker) {
-              const elapsedMs = totalCapturedBytes / BYTES_PER_MS;
-              if (elapsedMs >= BARGE_IN_ACTIVE_MS) {
-                const rms = computePcmRms(Buffer.concat(pcmChunks));
-                if (rms >= BARGE_IN_ACTIVE_RMS) {
-                  didBargeIn = true;
-                  stopVoicePlayback(guildId);
-                  interruptLiveTurn(guildId);
-                  console.log(
-                    `[Voice] Barge-in by ${cachedMember?.displayName ?? userId} (${Math.round(elapsedMs)}ms, RMS ${Math.round(rms)}) — interrupted J.A.R.V.I.S.`
-                  );
-                }
-              }
-            }
+          if (session.mixer.isVoiceActive()) {
+            spokeWhileBotAudible = true;
           }
         }
       } catch {
