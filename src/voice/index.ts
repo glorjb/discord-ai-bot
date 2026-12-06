@@ -43,8 +43,6 @@ const MAX_CAPTURE_MS = 12_000;
 const MIN_SPEECH_RMS = 280;
 const BARGE_IN_ACTIVE_MS = 240;
 const BARGE_IN_ACTIVE_RMS = 520;
-const BARGE_IN_LOUD_MS = 380;
-const BARGE_IN_LOUD_RMS = 850;
 const DEFAULT_MUSIC_VOLUME = 35;
 const EMPTY_VC_LEAVE_MS = 120_000; // 2 minutes
 const MAX_MUSIC_BUFFER_BYTES = SAMPLE_RATE * CHANNELS * BYTES_PER_SAMPLE * 3; // ~3s PCM buffer cap
@@ -849,27 +847,23 @@ function attachReceiver(
           pcmChunks.push(pcm);
           totalCapturedBytes += pcm.length;
 
-          // Barge-in: allow users to cut J.A.R.V.I.S. off mid-sentence ONLY when he is actually
-          // playing audible voice (session.mixer.isVoiceActive()), never while still thinking before first audio.
+          // Barge-in: ONLY the active conversation speaker can cut J.A.R.V.I.S. off mid-sentence
+          // (and only while he is actually playing audible voice in the mixer). Other people
+          // speaking in VC will NOT silence or interrupt him.
           if (!didBargeIn && session.mixer.isVoiceActive()) {
-            const elapsedMs = totalCapturedBytes / BYTES_PER_MS;
-            const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? true;
-            const minMs = isActiveSpeaker
-              ? BARGE_IN_ACTIVE_MS
-              : BARGE_IN_LOUD_MS;
-            const minRms = isActiveSpeaker
-              ? BARGE_IN_ACTIVE_RMS
-              : BARGE_IN_LOUD_RMS;
-
-            if (elapsedMs >= minMs) {
-              const rms = computePcmRms(Buffer.concat(pcmChunks));
-              if (rms >= minRms) {
-                didBargeIn = true;
-                stopVoicePlayback(guildId);
-                interruptLiveTurn(guildId);
-                console.log(
-                  `[Voice] Barge-in by ${cachedMember?.displayName ?? userId} (${Math.round(elapsedMs)}ms, RMS ${Math.round(rms)}) — interrupted J.A.R.V.I.S.`
-                );
+            const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? false;
+            if (isActiveSpeaker) {
+              const elapsedMs = totalCapturedBytes / BYTES_PER_MS;
+              if (elapsedMs >= BARGE_IN_ACTIVE_MS) {
+                const rms = computePcmRms(Buffer.concat(pcmChunks));
+                if (rms >= BARGE_IN_ACTIVE_RMS) {
+                  didBargeIn = true;
+                  stopVoicePlayback(guildId);
+                  interruptLiveTurn(guildId);
+                  console.log(
+                    `[Voice] Barge-in by ${cachedMember?.displayName ?? userId} (${Math.round(elapsedMs)}ms, RMS ${Math.round(rms)}) — interrupted J.A.R.V.I.S.`
+                  );
+                }
               }
             }
           }

@@ -708,11 +708,22 @@ export const handleVoiceUtterance: SpeechHandler = async (
     const useLive =
       Boolean(process.env.GEMINI_API_KEY) &&
       (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+    const useDeepgramStt = Boolean(process.env.DEEPGRAM_API_KEY?.trim());
+    const vcMembers = getCurrentVcMemberNames(
+      utterance.guildId,
+      utterance.channelId
+    );
 
-    // FAST PATH: Full Gemini 3.8 Live native audio-to-audio when the user is already
-    // in the active conversation window (or wake word is off). Zero Whisper STT latency
-    // and vastly better Turkish + English code-switching & member-name understanding!
-    if (useLive && inActiveWindow && utterance.pcm16kMono.length > 0) {
+    // FAST PATH: When Deepgram Nova-3 is NOT configured, send raw 16kHz PCM directly to
+    // Gemini 3.8 Live inside the active window (bypassing Whisper).
+    // When Deepgram Nova-3 IS configured, Deepgram (~250ms) + Gemini 3.8 Live text->Charon (~480ms)
+    // is BOTH faster (~750ms vs ~1500ms) AND far more accurate for Turkish+English code-switching!
+    if (
+      useLive &&
+      !useDeepgramStt &&
+      inActiveWindow &&
+      utterance.pcm16kMono.length > 0
+    ) {
       const liveStream = startLiveVoiceStream(utterance.guildId);
       if (liveStream) {
         try {
@@ -868,10 +879,14 @@ export const handleVoiceUtterance: SpeechHandler = async (
     const llmStart = performance.now();
     let reply = "";
 
-    // If user woke J.A.R.V.I.S. AND gave a full command/question in one breath
-    // ("OK Jarvis, Yiğit'i voice chatten atar mısın?"), send the ORIGINAL RAW AUDIO
-    // directly to Gemini 3.8 Live so it hears real voices & runs native tools in Charon voice!
-    if (useLive && !wakeWordOnly && utterance.pcm16kMono.length > 0) {
+    // If user woke J.A.R.V.I.S. AND gave a full command/question in one breath,
+    // use raw audio only when Deepgram Nova-3 is not configured.
+    if (
+      useLive &&
+      !useDeepgramStt &&
+      !wakeWordOnly &&
+      utterance.pcm16kMono.length > 0
+    ) {
       const liveStream = startLiveVoiceStream(utterance.guildId);
       if (liveStream) {
         try {
@@ -942,7 +957,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
         ? (modReply ?? (await tryHandleVoiceMusicCommand(utterance, prompt)))
         : null;
 
-    if (musicReply) {
+    if (musicReply && !useLive) {
       reply = musicReply;
     } else if (useLive) {
       // Instant 0ms Charon wake-word ack from RAM cache on repeat wake calls!
@@ -950,7 +965,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
       const wakeIsTurkish = /\b(?:tamam|okey|ey)\b/i.test(transcript);
       const wakeCacheKey = `${utterance.userId}:${wakeIsTurkish ? "tr" : "en"}`;
 
-      if (wakeWordOnly && wakeAckCache.has(wakeCacheKey)) {
+      if (!musicReply && wakeWordOnly && wakeAckCache.has(wakeCacheKey)) {
         const cached = wakeAckCache.get(wakeCacheKey)!;
         const liveStream = startLiveVoiceStream(utterance.guildId);
         if (liveStream) {
@@ -986,12 +1001,14 @@ export const handleVoiceUtterance: SpeechHandler = async (
         }
       }
 
-      // Use Gemini Live (same Charon voice!) for wake-word ack & fallback text turns
-      const livePrompt = wakeWordOnly
-        ? wakeIsTurkish
-          ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Efendim, ${shortSpeaker}?" in natural Turkish.`
-          : `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Yes, ${shortSpeaker}?" in crisp English.`
-        : prompt;
+      // Use Gemini Live (same Charon voice!) for wake-word ack, mod/music confirmations, & replies
+      const livePrompt = musicReply
+        ? `An action was just executed with this exact result: "${musicReply}". Speak ONLY this brief confirmation naturally in the same language (do not call any tool).`
+        : wakeWordOnly
+          ? wakeIsTurkish
+            ? `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Efendim, ${shortSpeaker}?" in natural Turkish.`
+            : `The current speaker is ${shortSpeaker} and they just called your name ("${transcript}"). Reply immediately with ONLY "Yes, ${shortSpeaker}?" in crisp English.`
+          : prompt;
       const liveStream = startLiveVoiceStream(utterance.guildId);
       if (liveStream) {
         const ackChunks: Buffer[] = [];
@@ -1001,10 +1018,13 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.username,
             livePrompt,
             (chunk) => {
-              if (wakeWordOnly) ackChunks.push(chunk);
+              if (!musicReply && wakeWordOnly) ackChunks.push(chunk);
               liveStream.pushPcm(chunk);
             },
-            createLiveToolExecutor(utterance, liveStream.pushPcm)
+            musicReply
+              ? undefined
+              : createLiveToolExecutor(utterance, liveStream.pushPcm),
+            vcMembers
           );
           await liveStream.finish();
 
@@ -1069,6 +1089,9 @@ export const handleVoiceUtterance: SpeechHandler = async (
       }
     }
 
+    if (!reply && musicReply) {
+      reply = musicReply;
+    }
     if (!reply) {
       if (wakeWordOnly) {
         const shortName = utterance.username.split(" (")[0].trim();
