@@ -24,6 +24,7 @@ import {
   onVoiceSessionCleanup,
   setBargeInChecker,
   setGuildVolume,
+  setOnVoiceReady,
   startLiveVoiceStream,
   stopMusicPlayback,
 } from "../voice";
@@ -80,6 +81,8 @@ const activeConversations = new Map<string, number>();
 const wakeAckCache = new Map<string, { pcm: Buffer; text: string }>();
 // Cache 48kHz stereo PCM search fillers ("Araştırıyorum." / "Searching.") for instant 0ms playback
 const searchFillerCache = new Map<string, Buffer>();
+// Cache 48kHz stereo PCM startup announcement ("Warming up systems. Online and ready.")
+let cachedStartupPcm: Buffer | null = null;
 let aiClientRef: Client | null = null;
 
 async function getSearchFillerPcm(
@@ -114,12 +117,65 @@ async function getSearchFillerPcm(
 const FRIEND_ADDRESS_PATTERN =
   /^(?:hey\s+|ey\s+)?(?:umut|arda|paşa|pasa|yiğit|yigit|berke|deniz|demiral|alp|uras|ege|özker|ozker|utku|kubi|kubilay|hakan|kaan|rüzgar|ruzgar|doğu|dogu|oğulcan|ogulcan|ulaş|ulas|batu|öykü|oyku)\b/i;
 
+async function announceVoiceReady(guildId: string): Promise<void> {
+  const useLive =
+    Boolean(process.env.GEMINI_API_KEY) &&
+    (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
+
+  if (!useLive) {
+    return;
+  }
+
+  // If we already cached the Charon startup PCM, play it immediately while pre-warming the socket in parallel!
+  if (cachedStartupPcm) {
+    const liveStream = startLiveVoiceStream(guildId);
+    void warmLiveSession(guildId);
+    if (liveStream) {
+      liveStream.pushPcm(cachedStartupPcm);
+      await liveStream.finish();
+    }
+    return;
+  }
+
+  // First join: warm up Gemini 3.8 Live, speak "Warming up systems. Online and ready." in Charon, and cache it
+  await warmLiveSession(guildId);
+  const liveStream = startLiveVoiceStream(guildId);
+  if (!liveStream) return;
+
+  const chunks: Buffer[] = [];
+  try {
+    await streamLiveReply(
+      guildId,
+      "System",
+      'You just joined the voice channel. Say ONLY this short status line crisply: "Warming up systems. Online and ready."',
+      (chunk) => {
+        chunks.push(chunk);
+        liveStream.pushPcm(chunk);
+      }
+    );
+    await liveStream.finish();
+    if (chunks.length > 0) {
+      const full = Buffer.concat(chunks);
+      if (full.length > 19200 && full.length < 48000 * 4 * 5) {
+        cachedStartupPcm = full;
+      }
+    }
+  } catch (err) {
+    await liveStream.finish();
+    console.warn(
+      "[AI] Startup voice announcement skipped:",
+      (err as Error).message
+    );
+  }
+}
+
 export function setAiClient(client: Client): void {
   aiClientRef = client;
   setBargeInChecker(
     (guildId, userId) =>
       !getWakeWord(guildId) || hasActiveConversation(guildId, userId)
   );
+  setOnVoiceReady(announceVoiceReady);
   onVoiceSessionCleanup((guildId) => {
     closeLiveSession(guildId);
   });

@@ -126,11 +126,18 @@ const sessions = new Map<string, GuildVoiceSession>();
 const cleanupListeners: Array<(guildId: string) => void> = [];
 let registeredSpeechHandler: SpeechHandler | null = null;
 let bargeInChecker: ((guildId: string, userId: string) => boolean) | null = null;
+let voiceReadyHandler: ((guildId: string) => Promise<void>) | null = null;
 
 export function setBargeInChecker(
   checker: (guildId: string, userId: string) => boolean
 ): void {
   bargeInChecker = checker;
+}
+
+export function setOnVoiceReady(
+  handler: (guildId: string) => Promise<void>
+): void {
+  voiceReadyHandler = handler;
 }
 
 export const joinCommand = new SlashCommandBuilder()
@@ -842,8 +849,9 @@ function attachReceiver(
           pcmChunks.push(pcm);
           totalCapturedBytes += pcm.length;
 
-          // Barge-in: allow users to cut J.A.R.V.I.S. off mid-sentence once sustained human speech is detected
-          if (!didBargeIn && isBotSpeaking(guildId)) {
+          // Barge-in: allow users to cut J.A.R.V.I.S. off mid-sentence ONLY when he is actually
+          // playing audible voice (session.mixer.isVoiceActive()), never while still thinking before first audio.
+          if (!didBargeIn && session.mixer.isVoiceActive()) {
             const elapsedMs = totalCapturedBytes / BYTES_PER_MS;
             const isActiveSpeaker = bargeInChecker?.(guildId, userId) ?? true;
             const minMs = isActiveSpeaker
@@ -960,8 +968,12 @@ export async function ensureVoiceConnection(
     if (registeredSpeechHandler) {
       attachReceiver(client, session, registeredSpeechHandler);
     }
-    // Pre-warm Gemini Live WebSocket in the background so the very first voice reply is fast
-    void warmLiveSession(guildId);
+    // Pre-warm Gemini Live WebSocket & audibly announce "Warming up systems..." in Charon voice
+    if (voiceReadyHandler) {
+      void voiceReadyHandler(guildId);
+    } else {
+      void warmLiveSession(guildId);
+    }
   } catch (err) {
     cleanupSession(guildId);
     throw err;
