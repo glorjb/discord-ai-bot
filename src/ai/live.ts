@@ -209,7 +209,7 @@ function buildLiveSystemPrompt(guildId: string): string {
     "LANGUAGE RULES: Reply fluently in the exact language the speaker uses (English, Turkish, Spanish, or Italian) with native pronunciation — zero English accent when speaking Turkish!",
     `KNOWN SERVER MEMBERS: ${getKnownMembersRoster()}. Match spoken names accurately to these real server members.`,
     'TURKISH+ENGLISH DISCORD SLANG HINT: Speakers in this Discord server frequently mix English "voice chat" / "VC" / "kick" / "mute" into Turkish (e.g. "Paşa\'yı voice chatten atabilir misin?", "Yiğit\'i VC\'den at", "Umut\'u sesten çıkar", "beni sustur", "kick me"). Listen carefully for "voice chat / VC / sesten" + "at / atabilir misin / çıkar" and call mod_member(action="disconnect") — do not mishear "voice chatten atabilir misin" as "tanıtabilir misin".',
-    'SPEAKER IDENTITY RULE: Every turn begins with [Speaker: Name] or <user_message speaker="Name">. ALWAYS address ONLY that current speaker by name. Never reuse a previous speaker\'s name.',
+    'SPEAKER IDENTITY RULE: Every turn begins with [Speaker: Name | Currently in this voice channel: ...]. ALWAYS address ONLY that current speaker by name (never reuse a previous speaker\'s name). When asked who is in the voice channel, report ONLY the exact people listed in "Currently in this voice channel" — never invent or guess extra members.',
     "SELF-KNOWLEDGE: When asked what AI model, voice, STT, TTS, or tech stack you use (or who your boss/creator is), answer accurately and openly using <system_runtime_info>.",
     "TOOL USAGE: When the speaker asks to disconnect/kick/mute/deafen/move someone (including themselves: 'kick me'/'beni çıkar'), play/control music, or leave VC, ALWAYS invoke the matching tool immediately instead of pretending you did it, then speak a brief natural confirmation of the tool result in the speaker's language.",
     "ONLINE SEARCH: Whenever asked for live or up-to-date information (weather like 'İstanbul'da hava nasıl?', news, sports scores, prices, currency rates, current events, or facts you are unsure of), ALWAYS call search_web immediately. Before calling search_web, say briefly 'Araştırıyorum.' (in Turkish) or 'Searching.' (in English). Once search_web returns the answer, summarize it concisely in 1-2 natural spoken sentences in the speaker's language.",
@@ -533,7 +533,8 @@ export async function streamLiveAudioReply(
   username: string,
   pcm16kMono: Buffer,
   onPcm48kStereo: (pcmChunk: Buffer) => void,
-  onToolCall?: LiveToolExecutor
+  onToolCall?: LiveToolExecutor,
+  vcMembers?: string[]
 ): Promise<LiveTurnResult> {
   const start = performance.now();
   const wrapper = await getOrCreateLiveSession(guildId);
@@ -590,11 +591,15 @@ export async function streamLiveAudioReply(
     };
 
     try {
+      const vcList =
+        vcMembers && vcMembers.length > 0
+          ? ` | Currently in this voice channel: ${vcMembers.join(", ")}`
+          : "";
       wrapper.session.sendClientContent({
         turns: [
           {
             role: "user",
-            parts: [{ text: `[Speaker: ${safeSpeaker}]` }],
+            parts: [{ text: `[Speaker: ${safeSpeaker}${vcList}]` }],
           },
         ],
         turnComplete: false,

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { Client } from "discord.js";
 import ffmpegStatic from "ffmpeg-static";
+import { resolveMemberName } from "../config";
 import {
   executeModAction,
   tryHandleNaturalModCommand,
@@ -287,7 +288,7 @@ function buildWakeWordPattern(wakeWord: string): string {
       }
       if (lower === "jarvis") {
         // Match common Whisper English/Turkish phonetic spellings of "Jarvis"
-        return "(?:j[ae]rv[iıİe]s[h]?|jarv[iıİ]z|carv[iıİ]s|çarv[iıİ]s|cerv[iıİ]s)";
+        return "(?:j[ae]rv[iıİeuo]s[h]?|jarv[iıİ]z|jaros|jarus|carv[iıİ]s|çarv[iıİ]s|cerv[iıİ]s)";
       }
       return escapeRegExp(token);
     })
@@ -678,6 +679,22 @@ function createLiveToolExecutor(
   };
 }
 
+function getCurrentVcMemberNames(guildId: string, channelId: string): string[] {
+  const guild = aiClientRef?.guilds.cache.get(guildId);
+  if (!guild) return [];
+  const names: string[] = [];
+  for (const vs of guild.voiceStates.cache.values()) {
+    if (vs.channelId !== channelId) continue;
+    if (vs.id === guild.client.user?.id) {
+      names.push("J.A.R.V.I.S.");
+      continue;
+    }
+    const fallback = vs.member?.displayName ?? vs.id;
+    names.push(resolveMemberName(vs.id, fallback));
+  }
+  return names;
+}
+
 export const handleVoiceUtterance: SpeechHandler = async (
   utterance: VoiceUtterance
 ): Promise<Buffer | null> => {
@@ -704,7 +721,8 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.username,
             utterance.pcm16kMono,
             liveStream.pushPcm,
-            createLiveToolExecutor(utterance, liveStream.pushPcm)
+            createLiveToolExecutor(utterance, liveStream.pushPcm),
+            getCurrentVcMemberNames(utterance.guildId, utterance.channelId)
           );
           await liveStream.finish();
           const totalMs = Math.round(performance.now() - totalStart);
@@ -862,7 +880,8 @@ export const handleVoiceUtterance: SpeechHandler = async (
             utterance.username,
             utterance.pcm16kMono,
             liveStream.pushPcm,
-            createLiveToolExecutor(utterance, liveStream.pushPcm)
+            createLiveToolExecutor(utterance, liveStream.pushPcm),
+            getCurrentVcMemberNames(utterance.guildId, utterance.channelId)
           );
           await liveStream.finish();
           const totalMs = Math.round(performance.now() - totalStart);
