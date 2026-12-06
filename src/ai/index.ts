@@ -305,6 +305,7 @@ function normalizePhoneticJarvis(word: string): string {
     .replace(/İ/g, "i")
     .replace(/ö/g, "o")
     .replace(/ç/g, "j")
+    .replace(/^ch/, "j")
     .replace(/^c/, "j")
     .replace(/^y/, "j")
     .replace(/z/g, "s")
@@ -778,6 +779,7 @@ export const handleVoiceUtterance: SpeechHandler = async (
       useLive &&
       !useDeepgramStt &&
       inActiveWindow &&
+      utterance.durationMs >= 550 &&
       utterance.pcm16kMono.length > 0
     ) {
       const liveStream = startLiveVoiceStream(utterance.guildId);

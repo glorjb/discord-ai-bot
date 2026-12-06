@@ -142,6 +142,12 @@ const HALLUCINATION_PHRASES = new Set([
   "subtitles by",
   "izlediğiniz için teşekkürler",
   "izlediginiz icin tesekkurler",
+  "izlediğiniz için teşekkür ederim",
+  "izlediğiniz için teşekkür ederim.",
+  "altyazı m.k.",
+  "altyazı m.k",
+  "altyazı m.",
+  "altyazı m",
 ]);
 
 // Vocabulary-only prompt: improves Turkish/English code-switching & friend name accuracy
