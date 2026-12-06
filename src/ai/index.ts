@@ -295,6 +295,42 @@ function buildWakeWordPattern(wakeWord: string): string {
     .join("[\\s,.:;!?-]+");
 }
 
+function normalizePhoneticJarvis(word: string): string {
+  return word
+    .toLowerCase()
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ı/g, "i")
+    .replace(/İ/g, "i")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "j")
+    .replace(/^c/, "j")
+    .replace(/^y/, "j")
+    .replace(/z/g, "s")
+    .replace(/w/g, "v")
+    .replace(/[^a-z]/g, "");
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] =
+        a[i - 1] === b[j - 1]
+          ? prev
+          : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
 function matchWakeWord(
   transcript: string,
   wakeWord: string
@@ -304,16 +340,36 @@ function matchWakeWord(
     `(?:^|[\\s,.:;!?'"()-])${core}(?=$|[\\s,.:;!?'"()-])`,
     "i"
   );
-  if (!pattern.test(transcript)) {
-    return null;
+  if (pattern.test(transcript)) {
+    const leadingPattern = new RegExp(
+      `^(?:(?:ya|şey|sey|uh+|um+|ee+|well|hey)[\\s,]+)?${core}[,:!?.\\s]*`,
+      "i"
+    );
+    const stripped = transcript.replace(leadingPattern, "").trim();
+    return { matched: true, remainder: stripped };
   }
 
-  const leadingPattern = new RegExp(
-    `^(?:(?:ya|şey|sey|uh+|um+|ee+|well|hey)[\\s,]+)?${core}[,:!?.\\s]*`,
-    "i"
-  );
-  const stripped = transcript.replace(leadingPattern, "").trim();
-  return { matched: true, remainder: stripped };
+  // Fuzzy phonetic fallback: if wake word ends with "jarvis" and STT misheard the word
+  // right after "OK/Okey/Hey/Tamam" (e.g. "Okey carısı", "Okey Jaros", "Hey yavis", "OK harvis"),
+  // auto-correct it when phonetically within edit distance <= 2 of "jarvis".
+  if (/\bjarvis\b/i.test(wakeWord)) {
+    const fuzzyRegex =
+      /(?:^|[\s,.:;!?'"()-])(?:(?:ya|şey|sey|uh+|um+|ee+|well)[\s,]+)?(?:o\.?k\.?|o\s+key|okay|okey|oké|oki|hey|ey|he|tamam)[\s,.:;!?-]+([A-Za-zÇĞİÖŞÜçğıöşü]{4,10})(?=$|[\s,.:;!?'"()-])/gi;
+    for (const m of transcript.matchAll(fuzzyRegex)) {
+      const candidate = m[1];
+      const phon = normalizePhoneticJarvis(candidate);
+      if (phon.length >= 4 && editDistance(phon, "jarvis") <= 2) {
+        const matchEnd = (m.index ?? 0) + m[0].length;
+        const remainder = transcript
+          .slice(matchEnd)
+          .replace(/^[,:!?\.\s]+/, "")
+          .trim();
+        return { matched: true, remainder };
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
