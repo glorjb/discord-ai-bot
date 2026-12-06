@@ -206,7 +206,12 @@ export function formatRuntimeInfoForPrompt(guildId?: string): string {
     (process.env.VOICE_LIVE_MODE ?? "on").toLowerCase() !== "off";
   const liveModel = process.env.GEMINI_LIVE_MODEL || "gemini-3.8-live";
   const liveVoice = process.env.GEMINI_LIVE_VOICE || "Charon";
+  const deepgramEnabled = Boolean(process.env.DEEPGRAM_API_KEY?.trim());
+  const deepgramModel = process.env.DEEPGRAM_MODEL?.trim() || "nova-3";
   const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
+  const sttSummary = deepgramEnabled
+    ? `Deepgram ${deepgramModel} (primary, fallback: Groq ${sttModel})`
+    : `${sttModel} (Groq)`;
   const sttLang = getGuildSttLanguage(guildId) ?? "auto (EN/TR/ES/IT)";
   const ttsVoice = getGuildVoice(guildId);
 
@@ -217,7 +222,7 @@ export function formatRuntimeInfoForPrompt(guildId?: string): string {
     `Text Primary LLM: ${models.geminiModel} (Google Gemini)`,
     `Text Fallback LLM: ${models.groqModel} (Groq)`,
     `Voice Fallback LLM: ${models.groqVoiceModel} (Groq)`,
-    `Wake-Word / Fallback STT: ${sttModel} (Groq), language setting: ${sttLang}`,
+    `Wake-Word / Fallback STT: ${sttSummary}, language setting: ${sttLang}`,
     `Fallback TTS Engine: ${ttsVoice} (Edge Neural TTS + Groq Orpheus daniel)`,
     "Voice Protocol: Discord DAVE E2EE (@snazzah/davey) with 48kHz stereo pull-based AudioMixer & barge-in interruption",
     "</system_runtime_info>",

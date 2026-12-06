@@ -184,6 +184,98 @@ interface VerboseTranscription {
   segments?: VerboseSegment[];
 }
 
+const DEEPGRAM_KEYTERMS = [
+  "Jarvis",
+  "OK Jarvis",
+  "Hey Jarvis",
+  "voice chat",
+  "Umut",
+  "Yiğit",
+  "Arda",
+  "Paşa",
+  "Berke",
+  "Deniz",
+  "Alp",
+  "Uras",
+  "Ege",
+  "Utku",
+  "Kubi",
+  "Hakan",
+  "Kaan",
+  "Rüzgar",
+  "Doğu",
+  "Oğulcan",
+  "Ulaş",
+  "Batu",
+  "Öykü",
+];
+
+async function transcribeWithDeepgram(
+  wavBuffer: Buffer,
+  language?: string
+): Promise<string | null> {
+  const apiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  const model = process.env.DEEPGRAM_MODEL?.trim() || "nova-3";
+  const params = new URLSearchParams({
+    model,
+    language: language || "multi",
+    smart_format: "true",
+  });
+  for (const term of DEEPGRAM_KEYTERMS) {
+    params.append("keyterm", term);
+  }
+
+  try {
+    const res = await fetch(
+      `https://api.deepgram.com/v1/listen?${params.toString()}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          "Content-Type": "audio/wav",
+        },
+        body: new Uint8Array(wavBuffer),
+        signal: AbortSignal.timeout(4_000),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.warn(
+        `[STT] Deepgram ${model} HTTP ${res.status} (${errText.slice(0, 140)}) — falling back to Groq Whisper`
+      );
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      results?: {
+        channels?: Array<{
+          alternatives?: Array<{
+            transcript?: string;
+            confidence?: number;
+          }>;
+        }>;
+      };
+    };
+
+    const alt = data.results?.channels?.[0]?.alternatives?.[0];
+    const rawText = alt?.transcript ?? "";
+    const confidence = alt?.confidence ?? 1;
+
+    if (!rawText.trim()) return "";
+    if (confidence < 0.35) return "";
+
+    return cleanTranscript(rawText);
+  } catch (err) {
+    console.warn(
+      `[STT] Deepgram failed (${(err as Error).message}) — falling back to Groq Whisper`
+    );
+    return null;
+  }
+}
+
 export async function transcribeAudio(
   wavBuffer: Buffer,
   guildId?: string
@@ -192,12 +284,20 @@ export async function transcribeAudio(
     return "";
   }
 
+  const language = getGuildSttLanguage(guildId) || undefined;
+
+  // 1. Primary STT: Deepgram Nova-3 (default when DEEPGRAM_API_KEY is configured — ~150ms, native multi TR+EN + keyterm boosting)
+  if (process.env.DEEPGRAM_API_KEY?.trim()) {
+    const dgResult = await transcribeWithDeepgram(wavBuffer, language);
+    if (dgResult !== null) {
+      return dgResult;
+    }
+  }
+
+  // 2. Fallback STT: Groq Whisper (fast turbo) -> Gemini Flash audio
   const groq = getGroqClient();
   const file = await toFile(wavBuffer, "utterance.wav", { type: "audio/wav" });
 
-  const language = getGuildSttLanguage(guildId) || undefined;
-  // Use fast whisper-large-v3-turbo (~200ms) for wake-word detection because full
-  // active-window conversations bypass Whisper and go directly to Gemini 3.8 Live native audio.
   const sttModel = process.env.STT_MODEL?.trim() || "whisper-large-v3-turbo";
 
   let response: VerboseTranscription;
